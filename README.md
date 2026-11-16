@@ -1,7 +1,7 @@
 # LocalAuth
 
 C++20 header-only challenge-response authentication using ACL-protected files.
-No networking code. Uses SHA-256/HMAC-SHA-256 implemented in the header.
+The library has no networking code. Uses SHA-256/HMAC-SHA-256 implemented in the header.
 
 ## Example
 
@@ -73,6 +73,118 @@ account. Native Windows/macOS results must be verified by CI.
 For use as a Meson subproject, configure with `-Dlocalauth:tests=false` and use
 `dependency('localauth', fallback: ['localauth', 'localauth_dep'])` in the parent
 project. The consuming project must also enable C++20.
+
+## Server and client examples
+
+The optional C++ examples authenticate over TCP on `127.0.0.1`. The server
+handles one connection at a time, with one authentication attempt per connection.
+They use [nlohmann/json](https://github.com/nlohmann/json) 3.12 or newer. Meson
+uses an installed copy or downloads the pinned, checksum-verified 3.12.0 release.
+This dependency is only needed when examples are enabled; the library remains
+header-only and does not depend on JSON or sockets.
+
+```sh
+meson setup build -Dexamples=true
+# For an existing build: meson configure build -Dexamples=true
+meson compile -C build
+meson test -C build --print-errorlogs
+```
+
+If downloading dependencies is undesirable, install nlohmann/json first and
+configure with `--wrap-mode=nodownload`. When both `tests` and `examples` are
+enabled, Python 3 is required for the integration tests.
+
+For a same-account demonstration on Linux/macOS, run these commands from the
+repository root in the first terminal:
+
+```sh
+mkdir demo-challenges
+./build/examples/localauth-server --allow "$(id -un)" --directory ./demo-challenges
+```
+
+In a second terminal, also from the repository root:
+
+```sh
+./build/examples/localauth-client --user "$(id -un)" --directory ./demo-challenges
+```
+
+On Windows, build in a Visual Studio developer shell (or use `meson setup build
+--vsenv -Dexamples=true`). The equivalent commands in two PowerShell terminals
+are:
+
+```powershell
+# First terminal, from the repository root:
+New-Item -ItemType Directory demo-challenges
+.\build\examples\localauth-server.exe --allow (whoami) --directory .\demo-challenges
+
+# Second terminal, from the repository root:
+.\build\examples\localauth-client.exe --user (whoami) --directory .\demo-challenges
+```
+
+The client prints `Authentication succeeded` and returns 0 on success, or
+returns 1 on failure. The server prints the authenticated account and waits for
+another connection. Stop it with Ctrl+C when idle. `--once` exits after one
+attempt, returning 0 for successful authentication and 1 for failure.
+
+Both programs accept `--port PORT` (default 4242), `--timeout SECONDS` (default
+10, range 1–300), and `--directory PATH`. The directory must already exist; when
+omitted, the library's platform default applies. The server also accepts port 0
+to select a free port and prints the chosen port. `--allow USER` is required and
+can be repeated. Run either program with `--help` for its usage.
+
+For different OS accounts, start the server with `--allow CLIENT_ACCOUNT` and
+run the client under that account with `--user CLIENT_ACCOUNT --trusted-server
+SERVER_ACCOUNT`. Both sides must configure the same challenge directory. The
+server must be able to create files there, and the client account must be able
+to traverse the directory and its parents. Use a server-owned directory whose
+parents cannot be replaced by untrusted users (or an appropriate sticky
+directory on POSIX); the same-account demo directory may need traversal
+permissions adjusted by its owner. The client otherwise trusts its own OS
+identity. Never obtain `--trusted-server` or `--directory` from the connection.
+
+### JSON-lines protocol (version 1)
+
+Each message is one UTF-8 JSON object followed by LF. CRLF is also accepted.
+Strings use JSON escaping, including paths containing spaces or backslashes.
+The following illustrates the exchange; the abbreviated hex values must be
+replaced with full-length values on the wire:
+
+```json
+{"type":"request","version":1,"user":"alice"}
+{"type":"challenge","id":"…","nonce":"…","path":"/tmp/localauth-….challenge"}
+{"type":"response","digest":"…"}
+{"type":"result","ok":true}
+```
+
+- The client sends `request`; the server sends `challenge` or an early
+  `{"type":"result","ok":false}` if it cannot issue a challenge.
+- After a challenge, the client sends `response`; the server verifies it, sends
+  `result`, and closes the connection. Only the digest comes back: the server
+  keeps the challenge ID in that connection's state. Successful identity comes
+  from `AuthResult::userName()`.
+- IDs contain exactly 32 lowercase ASCII hex characters. Nonces and digests
+  contain exactly 64. Account names and paths are nonempty UTF-8 strings of at
+  most 32,767 bytes with no embedded NULs. `version` must be the integer 1 and
+  `ok` must be a JSON boolean.
+- Lines are limited to 65,536 bytes excluding LF, including JSON escaping and
+  any CR. Fields must match the message exactly. Duplicate keys, nested values,
+  unknown fields, malformed JSON, and unexpected message types are rejected.
+  Raw NUL bytes and unterminated lines are invalid.
+- One deadline covers the whole handshake (including connect on the client).
+  Partial reads or writes never reset it. Protocol errors and timeouts close
+  the connection; disconnects and failures cancel pending challenges. Invalid
+  digests consume the challenge. Detailed failures are logged locally.
+
+The examples demonstrate authentication only and close after the result. They
+do not establish encryption or mutual authentication, identify the peer
+process's UID/SID, or prevent active relay attacks. The sequential server is an
+educational example, not a concurrent service. Forcefully stopping it during a
+handshake can leave an orphan challenge file, as described below.
+
+The `examples` integration suite exercises the actual executables, fragmented
+messages, independent HMAC verification, failure handling, malformed JSON,
+replay rejection, deadlines, and challenge cleanup. CI enables it on Linux,
+macOS, and Windows.
 
 ## Hardening behavior
 

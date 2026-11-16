@@ -1,1 +1,2 @@
 option('tests', type: 'boolean', value: true, description: 'Build and run LocalAuth tests')
+option('examples', type: 'boolean', value: false, description: 'Build the localhost JSON server and client examples')

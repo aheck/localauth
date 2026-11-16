@@ -26,3 +26,7 @@ if get_option('tests')
   test('lifecycle', tests, args: ['lifecycle'])
   test('cross-account', tests, args: ['cross-account'])
 endif
+
+if get_option('examples')
+  subdir('examples')
+endif
