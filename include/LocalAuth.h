@@ -80,9 +80,20 @@ SOFTWARE.
 #endif
 
 namespace LocalAuth {
-enum class AuthError { NoError, InvalidUser, UserNotAllowed, ChallengeCreationFailed,
-    PermissionDenied, ChallengeNotFound, ChallengeExpired, InvalidResponse,
-    TooManyChallenges, IoError, InvalidChallenge, UnsupportedPlatform };
+enum class AuthError {
+    NoError,
+    InvalidUser,
+    UserNotAllowed,
+    ChallengeCreationFailed,
+    PermissionDenied,
+    ChallengeNotFound,
+    ChallengeExpired,
+    InvalidResponse,
+    TooManyChallenges,
+    IoError,
+    InvalidChallenge,
+    UnsupportedPlatform
+};
 
 namespace Detail {
 inline void secureErase(void* data, std::size_t size) noexcept {
@@ -101,6 +112,7 @@ inline void secureErase(void* data, std::size_t size) noexcept {
     explicit_bzero(data, size);
 #endif
 }
+
 // Scope guards also cover exceptions during allocation and container insertion.
 template<class F> class ScopeExit {
     F action_;
@@ -110,14 +122,20 @@ public:
     ScopeExit& operator=(const ScopeExit&) = delete;
     ~ScopeExit() noexcept { action_(); }
 };
+
 template<std::size_t N> struct SecretBytes : std::array<std::uint8_t, N> {
     SecretBytes() : std::array<std::uint8_t, N>{} {}
-    ~SecretBytes() { secureErase(this->data(), this->size()); }
+    ~SecretBytes() {
+        secureErase(this->data(), this->size());
+    }
 };
+
 using Bytes32 = SecretBytes<32>;
+
 inline bool validUserName(const std::string& name) {
     return !name.empty() && name.size() <= 32767 && name.find('\0') == std::string::npos;
 }
+
 inline constexpr std::array<std::uint32_t,64> k = {
   0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
   0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
@@ -127,15 +145,22 @@ inline constexpr std::array<std::uint32_t,64> k = {
   0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
   0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
   0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2 };
-inline std::uint32_t rotr(std::uint32_t x, unsigned n) { return (x>>n)|(x<<(32-n)); }
+
+inline std::uint32_t rotr(std::uint32_t x, unsigned n) { return (x >> n) | (x << (32 - n)); }
+
 class Sha256 {
     std::array<std::uint32_t,8> h_ {0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19};
     std::array<std::uint8_t,64> block_{};
     std::uint64_t count_ = 0;
+
     void compress(const std::uint8_t* p) {
         std::uint32_t w[64]{};
-        ScopeExit wipe([&] { secureErase(w, sizeof(w)); });
+        ScopeExit wipe([&] {
+            secureErase(w, sizeof(w));
+        });
+
         for (int i=0;i<16;++i) w[i]=(std::uint32_t(p[i*4])<<24)|(std::uint32_t(p[i*4+1])<<16)|(std::uint32_t(p[i*4+2])<<8)|p[i*4+3];
+
         for (int i=16;i<64;++i) {
             auto s0=rotr(w[i-15],7)^rotr(w[i-15],18)^(w[i-15]>>3);
             auto s1=rotr(w[i-2],17)^rotr(w[i-2],19)^(w[i-2]>>10);
@@ -152,6 +177,7 @@ class Sha256 {
         const std::uint32_t v[]={a,b,c,d,e,f,g,h};
         for (int i=0;i<8;++i) h_[i]+=v[i];
     }
+
 public:
     ~Sha256() { secureErase(h_.data(), sizeof(h_)); secureErase(block_.data(), block_.size()); }
     void update(std::span<const std::uint8_t> data) {
@@ -174,29 +200,69 @@ public:
         return out;
     }
 };
+
 inline Bytes32 sha256(std::span<const std::uint8_t> input) { Sha256 s; s.update(input); return s.finish(); }
+
 inline Bytes32 hmacSha256(const Bytes32& key, std::span<const std::uint8_t> msg) {
     SecretBytes<64> ipad{},opad{};
     for (std::size_t i=0;i<64;++i) { auto v=i<32?key[i]:0; ipad[i]=v^0x36;opad[i]=v^0x5c; }
     Sha256 inner;inner.update(ipad);inner.update(msg);auto digest=inner.finish();
     Sha256 outer;outer.update(opad);outer.update(digest);return outer.finish();
 }
+
 inline std::string hex(std::span<const std::uint8_t> bytes) {
-    static constexpr char digits[]="0123456789abcdef";
-    std::string out;out.reserve(bytes.size()*2);
-    for (auto b:bytes) {out+=digits[b>>4];out+=digits[b&15];}return out;
+    static constexpr char digits[] = "0123456789abcdef";
+    std::string out;out.reserve(bytes.size() * 2);
+
+    for (auto b : bytes) {
+        out += digits[b >> 4];
+        out += digits[b & 15];
+    }
+
+    return out;
 }
+
 inline bool decodeHex(std::string_view s, std::span<std::uint8_t> out) {
-    if(s.size()!=out.size()*2)return false;
-    auto digit=[](char c)->int {if(c>='0'&&c<='9')return c-'0';if(c>='a'&&c<='f')return c-'a'+10;if(c>='A'&&c<='F')return c-'A'+10;return -1;};
-    for(std::size_t i=0;i<out.size();++i){int a=digit(s[2*i]),b=digit(s[2*i+1]);if(a<0||b<0)return false;out[i]=std::uint8_t((a<<4)|b);}return true;
+    if (s.size()!=out.size()*2) {
+        return false;
+    }
+
+    auto digit = [](char c)->int {
+        if (c >= '0' && c <= '9') {
+            return c - '0';
+        }
+
+        if (c >= 'a' &&c <= 'f') {
+            return c - 'a' + 10;
+        }
+
+        if (c >= 'A' && c <= 'F') {
+            return c - 'A' + 10;
+        }
+
+        return -1;
+    };
+
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        int a = digit(s[2 * i]), b = digit(s[2 * i + 1]);
+
+        if (a < 0 || b < 0) {
+            return false;
+        }
+
+        out[i] = std::uint8_t((a << 4) | b);
+    }
+    return true;
 }
+
 inline bool equal(const Bytes32& a,const Bytes32& b) {unsigned d=0;for(std::size_t i=0;i<32;++i)d|=a[i]^b[i];return d==0;}
+
 inline std::vector<std::uint8_t> message(std::string_view id,std::string_view nonce) {
     // Fixed-length ASCII hex fields make this encoding unambiguous.
     std::string s="LocalAuth/v1:";s+=id;s+=':';s+=nonce;
     return {s.begin(),s.end()};
 }
+
 inline bool randomBytes(std::span<std::uint8_t> out) {
 #if defined(_WIN32)
     return BCryptGenRandom(nullptr,out.data(),static_cast<ULONG>(out.size()),BCRYPT_USE_SYSTEM_PREFERRED_RNG)==0;
@@ -207,60 +273,121 @@ inline bool randomBytes(std::span<std::uint8_t> out) {
     while(n<out.size()) {ssize_t r=getrandom(out.data()+n,out.size()-n,0);if(r<0&&errno==EINTR)continue;if(r<=0)return false;n+=std::size_t(r);}return true;
 #endif
 }
+
 inline std::filesystem::path defaultDirectory() {
 #if defined(_WIN32)
-    wchar_t dir[MAX_PATH+1]{};
-    auto n=GetWindowsDirectoryW(dir,MAX_PATH);
-    if(n==0||n>=MAX_PATH)return L"C:\\Windows\\Temp";
+    wchar_t dir[MAX_PATH + 1]{};
+    auto n = GetWindowsDirectoryW(dir, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return L"C:\\Windows\\Temp";
     return std::filesystem::path(dir)/L"Temp";
 #else
     return "/tmp";
 #endif
 }
+
 inline bool safeName(std::string_view name) {
-    if(name.size()!=std::string_view("localauth-").size()+32+std::string_view(".challenge").size())return false;
-    if(!name.starts_with("localauth-")||!name.ends_with(".challenge"))return false;
+    if (name.size()!=std::string_view("localauth-").size()+32+std::string_view(".challenge").size()) {
+        return false;
+    }
+
+    if (!name.starts_with("localauth-")||!name.ends_with(".challenge")) {
+        return false;
+    }
+
     const auto start=std::string_view("localauth-").size();
-    for(auto c:name.substr(start,32))if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')))return false;
+
+    for (auto c:name.substr(start,32)) {
+        if (!((c>='0'&&c<='9')||(c>='a'&&c<='f'))) {
+            return false;
+        }
+    }
+
     return true;
 }
-inline std::optional<std::filesystem::path> checkedPath(const std::filesystem::path& directory,const std::filesystem::path& input) {
+
+inline std::optional<std::filesystem::path> checkedPath(const std::filesystem::path& directory, const std::filesystem::path& input) {
     // Compare canonical parents; reject filenames with path separators.
-    auto name=input.filename().string();if(!safeName(name))return std::nullopt;
+    auto name = input.filename().string();
+    if (!safeName(name)) {
+        return std::nullopt;
+    }
+
     std::error_code ec;
-    auto base=std::filesystem::canonical(directory,ec);if(ec)return std::nullopt;
-    auto parent=std::filesystem::canonical(input.parent_path(),ec);if(ec||parent!=base)return std::nullopt;
+    auto base = std::filesystem::canonical(directory, ec);
+    if (ec) {
+        return std::nullopt;
+    }
+
+    auto parent = std::filesystem::canonical(input.parent_path(), ec);
+    if (ec || parent != base) {
+        return std::nullopt;
+    }
+
     return parent/input.filename();
 }
+
 #if defined(_WIN32)
 inline std::optional<std::vector<std::uint8_t>> sidFor(const std::string& name) {
-    if(!validUserName(name))return std::nullopt;
-    int length=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,name.data(),int(name.size()),nullptr,0);
-    if(length<=0)return std::nullopt;
-    std::wstring w(length,L'\0');MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,name.data(),int(name.size()),w.data(),length);
-    DWORD sidSize=0,domainSize=0;SID_NAME_USE use;
-    LookupAccountNameW(nullptr,w.c_str(),nullptr,&sidSize,nullptr,&domainSize,&use);
-    if(!sidSize)return std::nullopt;
+    if (!validUserName(name)) {
+        return std::nullopt;
+    }
+
+    int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name.data(), int(name.size()), nullptr, 0);
+
+    if (length <= 0) {
+        return std::nullopt;
+    }
+
+    std::wstring w(length,L'\0');
+    MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS, name.data(), int(name.size()), w.data(), length);
+    DWORD sidSize=0, domainSize=0;
+    SID_NAME_USE use;
+    LookupAccountNameW(nullptr, w.c_str(), nullptr, &sidSize, nullptr, &domainSize, &use);
+
+    if (!sidSize) {
+        return std::nullopt;
+    }
+
     std::vector<std::uint8_t> sid(sidSize);std::wstring domain(domainSize,L'\0');
-    if(!LookupAccountNameW(nullptr,w.c_str(),sid.data(),&sidSize,domain.data(),&domainSize,&use))return std::nullopt;
-    if(use!=SidTypeUser)return std::nullopt;
-    sid.resize(sidSize);return sid;
-}
-using Identity = std::vector<std::uint8_t>;
-inline std::optional<Identity> identityFor(const std::string& name) { return sidFor(name); }
-inline std::optional<Identity> selfSid() {
-    HANDLE token=nullptr;
-    if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token))return std::nullopt;
-    ScopeExit close([&] { CloseHandle(token); });
-    DWORD n=0;GetTokenInformation(token,TokenUser,nullptr,0,&n);
-    if(!n)return std::nullopt;
-    std::vector<std::uint8_t> buf(n);
-    if(!GetTokenInformation(token,TokenUser,buf.data(),n,&n))return std::nullopt;
-    auto* tu=reinterpret_cast<TOKEN_USER*>(buf.data());
-    Identity sid(GetLengthSid(tu->User.Sid));
-    if(!CopySid(DWORD(sid.size()),sid.data(),tu->User.Sid))return std::nullopt;
+
+    if (!LookupAccountNameW(nullptr, w.c_str(), sid.data(), &sidSize, domain.data(), &domainSize, &use)) {
+        return std::nullopt;
+    }
+
+    if (use != SidTypeUser) {
+        return std::nullopt;
+    }
+
+    sid.resize(sidSize);
     return sid;
 }
+
+using Identity = std::vector<std::uint8_t>;
+inline std::optional<Identity> identityFor(const std::string& name) {
+    return sidFor(name);
+}
+
+inline std::optional<Identity> selfSid() {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token)) {
+        return std::nullopt;
+    }
+
+    ScopeExit close([&] { CloseHandle(token); });
+    DWORD n=0;
+    GetTokenInformation(token,TokenUser,nullptr,0,&n);
+    if (!n)
+        return std::nullopt;
+    std::vector<std::uint8_t> buf(n);
+    if (!GetTokenInformation(token,TokenUser,buf.data(),n,&n))
+        return std::nullopt;
+    auto* tu = reinterpret_cast<TOKEN_USER*>(buf.data());
+    Identity sid(GetLengthSid(tu->User.Sid));
+    if (!CopySid(DWORD(sid.size()),sid.data(),tu->User.Sid))
+        return std::nullopt;
+    return sid;
+}
+
 inline std::optional<Identity> selfIdentity() { return selfSid(); }
 inline std::error_code nativeError() { return {int(GetLastError()),std::system_category()}; }
 inline std::error_code createProtected(const std::filesystem::path& path,const Bytes32& secret,const Identity& target) {
@@ -345,6 +472,7 @@ inline std::optional<uid_t> uidFor(const std::string& name) {
 inline std::optional<Identity> identityFor(const std::string& name) { return uidFor(name); }
 inline std::optional<Identity> selfIdentity() { return geteuid(); }
 inline std::error_code nativeError() { return {errno,std::generic_category()}; }
+
 #if !defined(__APPLE__)
 inline std::array<std::uint8_t,44> linuxAcl(uid_t uid) {
     std::array<std::uint8_t,44> blob{};
@@ -360,6 +488,7 @@ inline std::array<std::uint8_t,44> linuxAcl(uid_t uid) {
     return blob;
 }
 #endif
+
 inline bool setUserAcl(int fd,uid_t uid) {
 #if defined(__APPLE__)
     uuid_t uuid{};
@@ -381,6 +510,7 @@ inline bool setUserAcl(int fd,uid_t uid) {
     return fsetxattr(fd,"system.posix_acl_access",blob.data(),blob.size(),0)==0;
 #endif
 }
+
 inline bool trustedAcl(int fd,uid_t reader) {
 #if defined(__APPLE__)
     uuid_t uuid{};if(mbr_uid_to_uuid(reader,uuid)!=0)return false;
@@ -407,6 +537,7 @@ inline bool trustedAcl(int fd,uid_t reader) {
     return fgetxattr(fd,"system.posix_acl_access",actual.data(),actual.size())==ssize_t(actual.size())&&actual==expected;
 #endif
 }
+
 inline std::error_code createProtected(const std::filesystem::path& path,const Bytes32& secret,Identity uid) {
     int fd=open(path.c_str(),O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC|O_NOFOLLOW,0600);
     if(fd<0)return nativeError();
@@ -425,6 +556,7 @@ inline std::error_code createProtected(const std::filesystem::path& path,const B
     if(fsync(fd)!=0)return nativeError();
     committed=true;return {};
 }
+
 inline bool readProtected(const std::filesystem::path& path,Bytes32& out,Identity trusted) {
     int fd=open(path.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
     if(fd<0)return false;
@@ -446,7 +578,10 @@ inline bool readProtected(const std::filesystem::path& path,Bytes32& out,Identit
     }
     return true;
 }
-inline void removeFile(const std::filesystem::path& p){unlink(p.c_str());}
+
+inline void removeFile(const std::filesystem::path& p) {
+    unlink(p.c_str());
+}
 #endif
 } // namespace Detail
 
@@ -456,156 +591,350 @@ class AuthChallenge {
     std::error_code systemError_;
     std::string id_,nonce_,userName_;
     std::filesystem::path filePath_;
+
 public:
     explicit operator bool() const noexcept {return error_==AuthError::NoError;}
     bool isValid() const noexcept {return bool(*this);}
     AuthError error() const noexcept {return error_;}
     const std::error_code& systemError() const noexcept { return systemError_; }
+
     std::string errorString() const {
-        if(isValid())return {};
-        return systemError_?"Could not create authentication challenge: "+systemError_.message():"Could not create authentication challenge";
+        if (isValid()) {
+            return {};
+        }
+
+        return systemError_ ? "Could not create authentication challenge: " + systemError_.message() : "Could not create authentication challenge";
     }
-    const std::string& id() const noexcept{return id_;}
+
+    const std::string& id() const noexcept {return id_;}
     const std::string& nonce() const noexcept{return nonce_;}
     const std::string& userName() const noexcept{return userName_;}
     const std::filesystem::path& filePath() const noexcept{return filePath_;}
 };
+
 class AuthResponse {
     friend class AuthClient;
-    AuthError error_=AuthError::InvalidChallenge;
+    AuthError error_ = AuthError::InvalidChallenge;
     std::string digest_;
+
 public:
-    explicit operator bool() const noexcept{return error_==AuthError::NoError;}
-    bool isValid() const noexcept{return bool(*this);}
-    AuthError error() const noexcept{return error_;}
-    std::string errorString() const{return isValid()?"":"Invalid or inaccessible challenge file";}
-    const std::string& digest() const noexcept{return digest_;}
+    explicit operator bool() const noexcept {
+        return error_ == AuthError::NoError;
+    }
+
+    bool isValid() const noexcept {
+        return bool(*this);
+    }
+
+    AuthError error() const noexcept {
+        return error_;
+    }
+
+    std::string errorString() const {
+        return isValid() ? "" : "Invalid or inaccessible challenge file";
+    }
+
+    const std::string& digest() const noexcept {
+        return digest_;
+    }
 };
+
 class AuthResult {
     friend class AuthServer;
-    AuthError error_=AuthError::InvalidResponse;
+    AuthError error_ = AuthError::InvalidResponse;
     std::string userName_;
+
 public:
-    explicit operator bool() const noexcept{return error_==AuthError::NoError;}
-    bool isAuthenticated() const noexcept{return bool(*this);}
-    AuthError error() const noexcept{return error_;}
-    std::string errorString() const{return isAuthenticated()?"":"Authentication failed";}
-    const std::string& userName() const noexcept{return userName_;}
+    explicit operator bool() const noexcept {
+        return error_ == AuthError::NoError;
+    }
+
+    bool isAuthenticated() const noexcept {
+        return bool(*this);
+    }
+
+    AuthError error() const noexcept {
+        return error_;
+    }
+
+    std::string errorString() const {
+        return isAuthenticated()?"":"Authentication failed";
+    }
+
+    const std::string& userName() const noexcept {
+        return userName_;
+    }
 };
+
 class AuthClient {
-    std::filesystem::path directory_=Detail::defaultDirectory();
-    std::optional<Detail::Identity> trusted_=Detail::selfIdentity();
+    std::filesystem::path directory_ = Detail::defaultDirectory();
+    std::optional<Detail::Identity> trusted_ = Detail::selfIdentity();
+
 public:
-    void setChallengeDirectory(std::filesystem::path path){directory_=std::move(path);}
-    const std::filesystem::path& challengeDirectory() const noexcept{return directory_;}
+    void setChallengeDirectory(std::filesystem::path path) {
+        directory_ = std::move(path);
+    }
+
+    const std::filesystem::path& challengeDirectory() const noexcept {
+        return directory_;
+    }
+
     // Configure from trusted application settings, never from the challenge transport.
     bool setTrustedServer(const std::string& user) {
-        trusted_.reset();trusted_=Detail::identityFor(user);return trusted_.has_value();
+        trusted_.reset();
+        trusted_ = Detail::identityFor(user);
+
+        return trusted_.has_value();
     }
-    AuthResponse createResponse(std::string_view id,const std::filesystem::path& path,std::string_view nonce) const {
+
+    AuthResponse createResponse(std::string_view id, const std::filesystem::path& path, std::string_view nonce) const {
         AuthResponse result;
-        std::array<std::uint8_t,16> idBytes{};Detail::Bytes32 nonceBytes{};
-        if(!Detail::decodeHex(id,idBytes)||!Detail::decodeHex(nonce,nonceBytes))return result;
-        auto checked=Detail::checkedPath(directory_,path);if(!checked)return result;
-        if(checked->filename().string()!="localauth-"+std::string(id)+".challenge")return result;
-        if(!trusted_){result.error_=AuthError::PermissionDenied;return result;}
+        std::array<std::uint8_t,16> idBytes{};
+        Detail::Bytes32 nonceBytes{};
+
+        if (!Detail::decodeHex(id, idBytes) || !Detail::decodeHex(nonce, nonceBytes)) {
+            return result;
+        }
+
+        auto checked = Detail::checkedPath(directory_, path);
+        if (!checked) {
+            return result;
+        }
+
+        if (checked->filename().string() != "localauth-" + std::string(id) + ".challenge") {
+            return result;
+        }
+
+        if (!trusted_) {
+            result.error_ = AuthError::PermissionDenied;
+            return result;
+        }
+
         Detail::Bytes32 secret{};
-        if(!Detail::readProtected(*checked,secret,*trusted_)){result.error_=AuthError::PermissionDenied;return result;}
-        auto msg=Detail::message(id,nonce);
-        result.digest_=Detail::hex(Detail::hmacSha256(secret,msg));
-        result.error_=AuthError::NoError;return result;
+
+        if (!Detail::readProtected(*checked, secret, *trusted_)) {
+            result.error_ = AuthError::PermissionDenied;
+            return result;
+        }
+
+        auto msg = Detail::message(id, nonce);
+        result.digest_ = Detail::hex(Detail::hmacSha256(secret, msg));
+        result.error_ = AuthError::NoError;
+
+        return result;
     }
 };
+
 class AuthServer {
-    struct Pending {Detail::Bytes32 secret;std::string user;std::filesystem::path path;
-        std::string nonce;std::chrono::steady_clock::time_point deadline;};
+    struct Pending {
+        Detail::Bytes32 secret;
+        std::string user;
+        std::filesystem::path path;
+        std::string nonce;
+        std::chrono::steady_clock::time_point deadline;
+    };
+
     mutable std::mutex mutex_;
     std::map<std::string,Pending> pending_;
-    std::filesystem::path directory_=Detail::defaultDirectory();
+    std::filesystem::path directory_ = Detail::defaultDirectory();
     std::optional<std::vector<Detail::Identity>> allowed_; // nullopt = all users
     std::chrono::seconds timeout_{30};
-    std::size_t maximum_=128;
+    std::size_t maximum_ = 128;
+
     void expireLocked() {
-        auto now=std::chrono::steady_clock::now();
-        for(auto it=pending_.begin();it!=pending_.end();) {
-            if(it->second.deadline<=now){Detail::removeFile(it->second.path);it=pending_.erase(it);}
-            else ++it;
+        auto now = std::chrono::steady_clock::now();
+        for (auto it = pending_.begin(); it != pending_.end();) {
+            if (it->second.deadline <= now) {
+                Detail::removeFile(it->second.path);
+                it = pending_.erase(it);
+            } else {
+                ++it;
+            }
         }
     }
+
 public:
-    AuthServer()=default;
-    AuthServer(const AuthServer&)=delete;
-    AuthServer& operator=(const AuthServer&)=delete;
-    ~AuthServer(){std::lock_guard lock(mutex_);for(auto& [id,p]:pending_)Detail::removeFile(p.path);}
-    void setChallengeDirectory(std::filesystem::path p){std::lock_guard lock(mutex_);directory_=std::move(p);}
-    std::filesystem::path challengeDirectory() const {std::lock_guard lock(mutex_);return directory_;}
+    AuthServer() = default;
+
+    AuthServer(const AuthServer&) = delete;
+
+    AuthServer& operator=(const AuthServer&) = delete;
+
+    ~AuthServer() {
+        std::lock_guard lock(mutex_);
+        for (auto& [id, p] : pending_) {
+            Detail::removeFile(p.path);
+        }
+    }
+
+    void setChallengeDirectory(std::filesystem::path p) {
+        std::lock_guard lock(mutex_);
+        directory_=std::move(p);
+    }
+
+    std::filesystem::path challengeDirectory() const {
+        std::lock_guard lock(mutex_);
+        return directory_;
+    }
+
     // Invalid configuration denies everyone, including when the return value is ignored.
     bool setAllowedUsers(const std::vector<std::string>& users) {
         std::lock_guard lock(mutex_);
         allowed_.emplace();
         std::vector<Detail::Identity> identities;
-        for(const auto& user:users) {
-            auto identity=Detail::identityFor(user);
-            if(!identity)return false;
+
+        for (const auto& user:users) {
+            auto identity = Detail::identityFor(user);
+
+            if (!identity) {
+                return false;
+            }
+
             identities.push_back(std::move(*identity));
         }
         allowed_=std::move(identities);return true;
     }
-    void allowAllUsers(){std::lock_guard lock(mutex_);allowed_.reset();}
-    void setChallengeTimeout(std::chrono::seconds t){std::lock_guard lock(mutex_);timeout_=std::max(t,std::chrono::seconds(1));}
-    void setMaximumChallenges(std::size_t n){std::lock_guard lock(mutex_);maximum_=n;}
-    void clearExpiredChallenges(){std::lock_guard lock(mutex_);expireLocked();}
-    AuthChallenge createChallenge(const std::string& userName) {
-        std::lock_guard lock(mutex_);expireLocked();AuthChallenge c;
-        auto identity=Detail::identityFor(userName);
-        if(!identity){c.error_=AuthError::InvalidUser;return c;}
-        if(allowed_&&std::find(allowed_->begin(),allowed_->end(),*identity)==allowed_->end()) {
-            c.error_=AuthError::UserNotAllowed;return c;
-        }
-        if(pending_.size()>=maximum_){c.error_=AuthError::TooManyChallenges;return c;}
-        std::error_code ec;auto base=std::filesystem::canonical(directory_,ec);
-        if(ec||!std::filesystem::is_directory(base,ec)) {
-            c.error_=AuthError::IoError;c.systemError_=ec?ec:std::make_error_code(std::errc::not_a_directory);return c;
-        }
-        for(int attempt=0;attempt<5;++attempt){
-            std::array<std::uint8_t,16> id{};Detail::Bytes32 nonce{},secret{};
-            if(!Detail::randomBytes(id)||!Detail::randomBytes(nonce)||!Detail::randomBytes(secret)){
-                c.error_=AuthError::IoError;return c;
-            }
-            c.id_=Detail::hex(id);c.nonce_=Detail::hex(nonce);
-            if(pending_.contains(c.id_))continue;
-            c.filePath_=base/("localauth-"+c.id_+".challenge");
-            c.systemError_=Detail::createProtected(c.filePath_,secret,*identity);
-            if(c.systemError_) {
-                if(c.systemError_==std::errc::file_exists)continue;
-                c.error_=AuthError::ChallengeCreationFailed;return c;
-            }
-            bool registered=false;
-            Detail::ScopeExit rollback([&] { if(!registered)Detail::removeFile(c.filePath_); });
-            c.userName_=userName;c.error_=AuthError::NoError;
-            pending_.emplace(c.id_,Pending{secret,userName,c.filePath_,c.nonce_,std::chrono::steady_clock::now()+timeout_});
-            registered=true;return c;
-        }
-        c.error_=AuthError::ChallengeCreationFailed;return c;
+
+    void allowAllUsers() {
+        std::lock_guard lock(mutex_);
+        allowed_.reset();
     }
-    AuthResult verifyResponse(std::string_view id,std::string_view digest) {
-        std::lock_guard lock(mutex_);AuthResult result;
-        auto it=pending_.find(std::string(id));if(it==pending_.end()){
-            result.error_=AuthError::ChallengeNotFound;return result;
+
+    void setChallengeTimeout(std::chrono::seconds t) {
+        std::lock_guard lock(mutex_);
+        timeout_ = std::max(t, std::chrono::seconds(1));
+    }
+
+    void setMaximumChallenges(std::size_t n) {
+        std::lock_guard lock(mutex_);
+        maximum_ = n;
+    }
+
+    void clearExpiredChallenges() {
+        std::lock_guard lock(mutex_);
+        expireLocked();
+    }
+
+    AuthChallenge createChallenge(const std::string& userName) {
+        std::lock_guard lock(mutex_);
+        expireLocked();
+        AuthChallenge c;
+        auto identity = Detail::identityFor(userName);
+
+        if (!identity) {
+            c.error_=AuthError::InvalidUser;
+            return c;
         }
+
+        if (allowed_ && std::find(allowed_->begin(), allowed_->end(), *identity) == allowed_->end()) {
+            c.error_=AuthError::UserNotAllowed;
+            return c;
+        }
+
+        if (pending_.size()>=maximum_) {
+            c.error_=AuthError::TooManyChallenges;
+            return c;
+        }
+
+        std::error_code ec;
+        auto base=std::filesystem::canonical(directory_, ec);
+
+        if (ec || !std::filesystem::is_directory(base,ec)) {
+            c.error_ = AuthError::IoError;
+            c.systemError_ = ec ? ec:std::make_error_code(std::errc::not_a_directory);
+
+            return c;
+        }
+
+        for (int attempt = 0; attempt < 5; ++attempt) {
+            std::array<std::uint8_t,16> id{};
+            Detail::Bytes32 nonce{}, secret{};
+
+            if (!Detail::randomBytes(id) || !Detail::randomBytes(nonce) || !Detail::randomBytes(secret)) {
+                c.error_ = AuthError::IoError;
+                return c;
+            }
+
+            c.id_=Detail::hex(id);
+            c.nonce_=Detail::hex(nonce);
+            if (pending_.contains(c.id_)) {
+                continue;
+            }
+
+            c.filePath_ = base/("localauth-" + c.id_ + ".challenge");
+            c.systemError_=Detail::createProtected(c.filePath_, secret, *identity);
+
+            if (c.systemError_) {
+                if (c.systemError_ == std::errc::file_exists) {
+                    continue;
+                }
+
+                c.error_=AuthError::ChallengeCreationFailed;
+                return c;
+            }
+
+            bool registered = false;
+            Detail::ScopeExit rollback([&] {
+                if (!registered)Detail::removeFile(c.filePath_);
+            });
+
+            c.userName_ = userName;
+            c.error_ = AuthError::NoError;
+            pending_.emplace(c.id_, Pending{secret, userName, c.filePath_, c.nonce_, std::chrono::steady_clock::now() + timeout_});
+            registered = true;
+
+            return c;
+        }
+
+        c.error_ = AuthError::ChallengeCreationFailed;
+        return c;
+    }
+
+    AuthResult verifyResponse(std::string_view id,std::string_view digest) {
+        std::lock_guard lock(mutex_);
+        AuthResult result;
+
+        auto it = pending_.find(std::string(id));
+        if (it == pending_.end()) {
+            result.error_ = AuthError::ChallengeNotFound;
+            return result;
+        }
+
         // Consume before verification, including invalid responses.
-        Pending p=std::move(it->second);pending_.erase(it);Detail::removeFile(p.path);
-        if(std::chrono::steady_clock::now()>=p.deadline){result.error_=AuthError::ChallengeExpired;return result;}
+        Pending p = std::move(it->second);
+        pending_.erase(it);
+        Detail::removeFile(p.path);
+
+        if (std::chrono::steady_clock::now() >= p.deadline) {
+            result.error_ = AuthError::ChallengeExpired;
+            return result;
+        }
+
         Detail::Bytes32 received{};
-        if(!Detail::decodeHex(digest,received))return result;
-        auto msg=Detail::message(id,p.nonce);
-        auto expected=Detail::hmacSha256(p.secret,msg);
-        bool ok=Detail::equal(expected,received);
-        if(ok){result.error_=AuthError::NoError;result.userName_=std::move(p.user);}
+        if (!Detail::decodeHex(digest, received)) {
+            return result;
+        }
+
+        auto msg = Detail::message(id, p.nonce);
+        auto expected = Detail::hmacSha256(p.secret, msg);
+        bool ok = Detail::equal(expected, received);
+
+        if (ok) {
+            result.error_ = AuthError::NoError;
+            result.userName_ = std::move(p.user);
+        }
+
         return result;
     }
-    void cancelChallenge(std::string_view id){std::lock_guard lock(mutex_);auto it=pending_.find(std::string(id));if(it!=pending_.end()){
-        Detail::removeFile(it->second.path);pending_.erase(it);
-    }}
+
+    void cancelChallenge(std::string_view id) {
+        std::lock_guard lock(mutex_);
+        auto it = pending_.find(std::string(id));
+
+        if (it != pending_.end()) {
+            Detail::removeFile(it->second.path);
+            pending_.erase(it);
+        }
+    }
 };
 } // namespace LocalAuth
