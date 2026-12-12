@@ -121,10 +121,13 @@ New-Item -ItemType Directory demo-challenges
 .\build\examples\localauth-client.exe --user (whoami) --directory .\demo-challenges
 ```
 
-The client prints `Authentication succeeded` and returns 0 on success, or
-returns 1 on failure. The server prints the authenticated account and waits for
-another connection. Stop it with Ctrl+C when idle. `--once` exits after one
-attempt, returning 0 for successful authentication and 1 for failure.
+After the client prints `Authentication succeeded`, type a line and press Enter
+to see the server echo it back. Blank lines work too. End input with Ctrl+D
+on an empty line on Unix or Ctrl+Z followed by Enter on Windows. The client
+also accepts piped input. The server waits for the session to end before
+accepting another connection. Stop it with Ctrl+C when idle. `--once` exits
+after one session or failed attempt, returning 0 for successful authentication
+and 1 for failure.
 
 Both programs accept `--port PORT` (default 4242), `--timeout SECONDS` (default
 10, range 1–300), and `--directory PATH`. The directory must already exist; when
@@ -159,7 +162,7 @@ replaced with full-length values on the wire:
 - The client sends `request`; the server sends `challenge` or an early
   `{"type":"result","ok":false}` if it cannot issue a challenge.
 - After a challenge, the client sends `response`; the server verifies it, sends
-  `result`, and closes the connection. Only the digest comes back: the server
+  `result`, and closes on failure. Only the digest comes back and the server
   keeps the challenge ID in that connection's state. Successful identity comes
   from `AuthResult::userName()`.
 - IDs contain exactly 32 lowercase ASCII hex characters. Nonces and digests
@@ -174,9 +177,11 @@ replaced with full-length values on the wire:
   Partial reads or writes never reset it. Protocol errors and timeouts close
   the connection; disconnects and failures cancel pending challenges. Invalid
   digests consume the challenge. Detailed failures are logged locally.
+- After success, the server echoes plain LF-terminated lines up to 65,536
+  bytes excluding LF. It waits indefinitely for input. Each server write
+  and each client send/receive round trip gets a fresh timeout.
 
-The examples demonstrate authentication only and close after the result. They
-do not establish encryption or mutual authentication, identify the peer
+The examples do not establish encryption or mutual authentication, identify the peer
 process's UID/SID, or prevent active relay attacks. The sequential server is an
 educational example, not a concurrent service. Forcefully stopping it during a
 handshake can leave an orphan challenge file, as described below.

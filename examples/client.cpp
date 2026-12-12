@@ -68,7 +68,15 @@ int main(int argc, char** argv) {
             return 1;
         }
 
-        std::cout << "Authentication succeeded\n";
+        std::cout << "Authentication succeeded" << std::endl;
+        std::cerr << "Enter text to echo. End input to disconnect.\n";
+        for (std::string line; std::getline(std::cin, line);) {
+            wire.setDeadline(Clock::now() + options.timeout);
+            wire.send(line);
+            const auto reply = wire.receive();
+            if (reply != line) throw std::runtime_error("Unexpected echo");
+            std::cout << reply << std::endl;
+        }
 
         return 0;
     } catch (const std::exception& error) {

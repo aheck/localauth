@@ -1,5 +1,6 @@
 // Example-only IPv4 loopback transport. LocalAuth itself has no socket dependency.
 #pragma once
+#include <optional>
 
 // Winsock must precede LocalAuth.h (which includes windows.h).
 #if defined(_WIN32)
@@ -102,7 +103,7 @@ public:
 };
 
 inline void checkDeadline(Deadline deadline) {
-    if (Clock::now() >= deadline) throw std::runtime_error("Handshake timed out");
+    if (Clock::now() >= deadline) throw std::runtime_error("Operation timed out");
 }
 
 // Every wait uses the original deadline, including retries and partial transfers.
@@ -113,7 +114,7 @@ inline void waitReady(const Socket& socket, bool writing, Deadline deadline) {
     for (;;) {
         checkDeadline(deadline);
         const auto left = std::chrono::duration_cast<std::chrono::microseconds>(deadline - Clock::now());
-        if (left.count() <= 0) throw std::runtime_error("Handshake timed out");
+        if (left.count() <= 0) throw std::runtime_error("Operation timed out");
         timeval timeout{};
         timeout.tv_sec = static_cast<long>(left.count() / 1000000);
         timeout.tv_usec = static_cast<long>(left.count() % 1000000);
@@ -128,9 +129,9 @@ inline void waitReady(const Socket& socket, bool writing, Deadline deadline) {
         const int count = socket.get() + 1;
 #endif
         const int result = select(count, writing ? nullptr : &ready,
-                                  writing ? &ready : nullptr, &errors, &timeout);
+                                  writing ? &ready : nullptr, &errors, deadline == Deadline::max() ? nullptr : &timeout);
         if (result > 0) return;
-        if (result == 0) throw std::runtime_error("Handshake timed out");
+        if (result == 0) throw std::runtime_error("Operation timed out");
         const int error = socketError();
         if (!interrupted(error)) socketFailure("select", error);
     }
@@ -215,7 +216,15 @@ class Lines {
 public:
     Lines(const Socket& socket, Deadline deadline) : socket_(socket), deadline_(deadline) {}
 
+    void setDeadline(Deadline deadline) { deadline_ = deadline; }
+
     std::string receive() {
+        auto line = receiveOrEof();
+        if (!line) throw std::runtime_error("Peer closed the connection");
+        return std::move(*line);
+    }
+
+    std::optional<std::string> receiveOrEof() {
         for (;;) {
             checkDeadline(deadline_);
             const auto end = buffered_.find('\n');
@@ -224,12 +233,15 @@ public:
                 buffered_.erase(0, end + 1);
                 return line;
             }
-            if (buffered_.size() > maximumLine) throw std::runtime_error("JSON line too long");
+            if (buffered_.size() > maximumLine) throw std::runtime_error("Line too long");
             waitReady(socket_, false, deadline_);
             std::array<char, 4096> bytes{};
             const auto capacity = std::min(bytes.size(), maximumLine + 1 - buffered_.size());
             const auto received = recv(socket_.get(), bytes.data(), static_cast<int>(capacity), 0);
-            if (received == 0) throw std::runtime_error("Peer closed the connection");
+            if (received == 0) {
+                if (buffered_.empty()) return std::nullopt;
+                throw std::runtime_error("Incomplete line");
+            }
             if (received < 0) {
                 const int error = socketError();
                 if (interrupted(error) || wouldBlock(error)) continue;
@@ -241,7 +253,7 @@ public:
 
     void send(std::string line) {
         if (line.size() > maximumLine || line.find('\n') != std::string::npos)
-            throw std::runtime_error("Invalid outgoing JSON line");
+            throw std::runtime_error("Invalid outgoing line");
         line += '\n';
         std::size_t sent = 0;
         while (sent < line.size()) {

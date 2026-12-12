@@ -89,6 +89,14 @@ int main(int argc, char** argv) {
             bool authenticated = false;
             try {
                 authenticated = authenticate(server, wire);
+                if (authenticated) {
+                    wire.setDeadline(Example::Deadline::max());
+                    while (auto line = wire.receiveOrEof()) {
+                        wire.setDeadline(Example::Clock::now() + options.timeout);
+                        wire.send(std::move(*line));
+                        wire.setDeadline(Example::Deadline::max());
+                    }
+                }
             } catch (const std::exception& error) {
                 // Malformed messages and transport failures close the connection.
                 std::cerr << "Connection failed: " << error.what() << '\n';

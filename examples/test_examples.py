@@ -92,10 +92,10 @@ class Examples(unittest.TestCase):
         self.assertEqual(list(self.directory.iterdir()), [], "Challenge files leaked")
         return stdout, stderr
 
-    def run_client(self, port, *extra):
+    def run_client(self, port, *extra, text=""):
         return subprocess.run([CLIENT, "--user", USER, "--port", str(port),
                                "--directory", str(self.directory), "--timeout", "3", *extra],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8)
+                              input=text, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8)
 
     def request(self, peer, stream):
         peer.sendall(encode({"type": "request", "version": 1, "user": USER}))
@@ -115,9 +115,10 @@ class Examples(unittest.TestCase):
     def test_real_client(self):
         for explicit_trust in (False, True):
             with self.subTest(explicit_trust=explicit_trust), self.server() as (process, port):
-                result = self.run_client(port, *(["--trusted-server", USER] if explicit_trust else []))
+                result = self.run_client(port, *(["--trusted-server", USER] if explicit_trust else []),
+                                         text="hello\n\n  world  \n")
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn("Authentication succeeded", result.stdout)
+                self.assertEqual(result.stdout, "Authentication succeeded\nhello\n\n  world  \n")
                 stdout, _ = self.finish(process, 0)
                 self.assertIn("Authenticated", stdout)
 
@@ -134,6 +135,10 @@ class Examples(unittest.TestCase):
             for start in range(0, len(response), 3):
                 peer.sendall(response[start:start + 3])
             self.assertEqual(receive(stream), {"type": "result", "ok": True})
+            peer.sendall(b"one\ntwo\n")
+            self.assertEqual(stream.readline(), b"one\n")
+            self.assertEqual(stream.readline(), b"two\n")
+            peer.shutdown(socket.SHUT_WR)
             self.assert_closed(stream)
             self.finish(process, 0)
 
