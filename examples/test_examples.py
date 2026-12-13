@@ -2,9 +2,6 @@
 
 import contextlib
 import ctypes
-import hashlib
-import hmac
-import json
 import os
 from pathlib import Path
 import queue
@@ -35,23 +32,21 @@ def current_user():
 USER = current_user()
 
 
-def encode(message):
-    return (json.dumps(message, ensure_ascii=True, separators=(",", ":")) + "\n").encode()
-
-
 def receive(stream):
     line = stream.readline(65538)
     if not line.endswith(b"\n") or len(line) > 65537:
-        raise AssertionError(f"Invalid JSON line: {line[:100]!r}")
-    return json.loads(line)
+        raise AssertionError("Invalid protocol line")
+    return line[:-1].decode()
+
+
+AUTH = f"AUTH {USER}\n".encode()
 
 
 class Examples(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="localauth-examples-")
         self.addCleanup(self.temporary.cleanup)
-        # Exercise JSON escaping and native UTF-8 path conversion on each OS.
-        name = "challenges space ä" if os.name == "nt" else 'challenges space ä "\\\n'
+        name = "challenges space ä"
         self.directory = Path(self.temporary.name) / name
         self.directory.mkdir()
 
@@ -84,6 +79,7 @@ class Examples(unittest.TestCase):
     def connection(self, port):
         with socket.create_connection(("127.0.0.1", port), timeout=5) as peer:
             with peer.makefile("rb") as stream:
+                self.assertEqual(receive(stream), "LocalAuth 1.0")
                 yield peer, stream
 
     def finish(self, process, code):
@@ -98,13 +94,18 @@ class Examples(unittest.TestCase):
                               input=text, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8)
 
     def request(self, peer, stream):
-        peer.sendall(encode({"type": "request", "version": 1, "user": USER}))
-        challenge = receive(stream)
-        self.assertEqual(challenge["type"], "challenge")
-        self.assertEqual(len(challenge["id"]), 32)
-        self.assertEqual(len(challenge["nonce"]), 64)
-        self.assertTrue(Path(challenge["path"]).is_file())
-        return challenge
+        peer.sendall(AUTH)
+        return self.challenge(stream)
+
+    def challenge(self, stream):
+        line = receive(stream)
+        self.assertTrue(line.startswith("CHALLENGE "))
+        path = Path(line.removeprefix("CHALLENGE "))
+        self.assertEqual(path.parent, self.directory)
+        self.assertRegex(path.name, r"^localauth-[0-9a-f]{32}\.challenge$")
+        token = path.read_bytes()
+        self.assertRegex(token, rb"^[0-9a-f]{64}\n\Z")
+        return token
 
     def assert_closed(self, stream):
         try:
@@ -122,19 +123,14 @@ class Examples(unittest.TestCase):
                 stdout, _ = self.finish(process, 0)
                 self.assertIn("Authenticated", stdout)
 
-    def test_fragmented_request_and_independent_hmac(self):
+    def test_fragmented_request_and_manual_response(self):
         with self.server() as (process, port), self.connection(port) as (peer, stream):
-            request = encode({"type": "request", "version": 1, "user": USER})
-            for byte in request:
+            for byte in AUTH:
                 peer.sendall(bytes([byte]))
-            challenge = receive(stream)
-            secret = Path(challenge["path"]).read_bytes()
-            message = f'LocalAuth/v1:{challenge["id"]}:{challenge["nonce"]}'.encode()
-            digest = hmac.new(secret, message, hashlib.sha256).hexdigest()
-            response = encode({"type": "response", "digest": digest})
+            response = b"RESPONSE " + self.challenge(stream)
             for start in range(0, len(response), 3):
                 peer.sendall(response[start:start + 3])
-            self.assertEqual(receive(stream), {"type": "result", "ok": True})
+            self.assertEqual(receive(stream), "OK")
             peer.sendall(b"one\ntwo\n")
             self.assertEqual(stream.readline(), b"one\n")
             self.assertEqual(stream.readline(), b"two\n")
@@ -149,21 +145,14 @@ class Examples(unittest.TestCase):
         else:
             denied = "root" if os.geteuid() != 0 else "nobody"
         with self.server() as (process, port), self.connection(port) as (peer, stream):
-            peer.sendall(encode({"type": "request", "version": 1, "user": denied}))
-            self.assertEqual(receive(stream), {"type": "result", "ok": False})
+            peer.sendall(f"AUTH {denied}\n".encode())
+            self.assertEqual(receive(stream), "ERR")
             self.finish(process, 1)
 
     def test_bad_requests(self):
-        valid = {"type": "request", "version": 1, "user": USER}
-        cases = [b"not json\n", b"[]\n", b"\n", b'{"type":"request","type":"request"}\n',
-                 encode({**valid, "version": 2}), encode({**valid, "version": True}),
-                 encode({**valid, "version": 1.0}), encode({**valid, "extra": 1}),
-                 encode({**valid, "user": "bad\0name"}), encode({**valid, "user": 123}),
-                 encode({**valid, "user": "x" * 32768}),
-                 b'{"type":"request","version":1,"user":"\xff"}\n',
-                 b'{"x":' + b"[" * 1000 + b"0" + b"]" * 1000 + b"}\n",
-                 encode({"type": "response", "digest": "0" * 64}),
-                 encode(valid).rstrip(b"\n") + b"\0garbage\n", b"x" * 65537]
+        cases = [b"AUTH\n", b"AUTH \n", b"\n", b"auth alice\n", b"AUTH bad\0name\n",
+                 b"AUTH bad\rname\n", b"AUTH " + b"x" * 32768 + b"\n",
+                 b"RESPONSE bad\n", b"x" * 65537]
         for data in cases:
             with self.subTest(data=data[:80]), self.server() as (process, port):
                 with self.connection(port) as (peer, stream):
@@ -171,19 +160,13 @@ class Examples(unittest.TestCase):
                     self.assert_closed(stream)
                 self.finish(process, 1)
 
-    def test_wrong_digest_and_malformed_response(self):
-        cases = [({"type": "response", "digest": "0" * 64}, False),
-                 ({"type": "response", "digest": "bad"}, None),
-                 ({"type": "response", "digest": "g" * 64}, None),
-                 ({"type": "response", "digest": "0" * 64, "id": "0" * 32}, None),
-                 ({"type": "request", "version": 1, "user": USER}, None)]
-        for response, result in cases:
-            with self.subTest(response=response), self.server() as (process, port):
+    def test_wrong_token_and_malformed_response(self):
+        for token in [b"0" * 64, b"bad", b"g" * 64, b"A" * 64, b"0" * 64 + b" extra"]:
+            with self.subTest(token=token), self.server() as (process, port):
                 with self.connection(port) as (peer, stream):
                     self.request(peer, stream)
-                    peer.sendall(encode(response))
-                    if result is not None:
-                        self.assertEqual(receive(stream), {"type": "result", "ok": result})
+                    peer.sendall(b"RESPONSE " + token + b"\n")
+                    self.assertEqual(receive(stream), "ERR")
                     self.assert_closed(stream)
                 self.finish(process, 1)
 
@@ -191,29 +174,28 @@ class Examples(unittest.TestCase):
         with self.server() as (process, port):
             with self.connection(port) as (peer, stream):
                 self.request(peer, stream)
-                peer.sendall(b'{"type":"response"')
+                peer.sendall(b"RESPONSE ")
             self.finish(process, 1)
 
     def test_coalesced_messages(self):
         with self.server() as (process, port), self.connection(port) as (peer, stream):
-            peer.sendall(encode({"type": "request", "version": 1, "user": USER}) +
-                         encode({"type": "response", "digest": "0" * 64}))
-            self.assertEqual(receive(stream)["type"], "challenge")
-            self.assertEqual(receive(stream), {"type": "result", "ok": False})
+            peer.sendall(AUTH + b"RESPONSE " + b"0" * 64 + b"\n")
+            self.assertTrue(receive(stream).startswith("CHALLENGE "))
+            self.assertEqual(receive(stream), "ERR")
             self.finish(process, 1)
 
-    def test_line_limit_and_crlf(self):
-        request = encode({"type": "request", "version": 1, "user": USER}).rstrip(b"\n")
-        for length, ending in [(65536, b"\n"), (65537, b"\n"), (len(request), b"\r\n")]:
-            with self.subTest(length=length, ending=ending), self.server() as (process, port):
-                with self.connection(port) as (peer, stream):
-                    peer.sendall(request + b" " * (length - len(request)) + ending)
-                    if length <= 65536:
-                        self.assertEqual(receive(stream)["type"], "challenge")
-                        peer.sendall(encode({"type": "response", "digest": "0" * 64}))
-                        self.assertFalse(receive(stream)["ok"])
-                    self.assert_closed(stream)
-                self.finish(process, 1)
+    def test_crlf_and_line_limit(self):
+        with self.server() as (process, port), self.connection(port) as (peer, stream):
+            peer.sendall(AUTH[:-1] + b"\r\n")
+            token = self.challenge(stream)
+            peer.sendall(b"RESPONSE " + token[:-1] + b"\r\n")
+            self.assertEqual(receive(stream), "OK")
+            line = b"x" * 65536
+            peer.sendall(line + b"\n")
+            self.assertEqual(stream.readline(), line + b"\n")
+            peer.sendall(line + b"x\n")
+            self.assert_closed(stream)
+            self.finish(process, 0)
 
     def test_deadline_is_not_reset_by_partial_input(self):
         with self.server(timeout=1) as (process, port), self.connection(port) as (peer, stream):
@@ -229,16 +211,13 @@ class Examples(unittest.TestCase):
     def test_server_continues_and_rejects_replay(self):
         with self.server(once=False) as (process, port):
             with self.connection(port) as (peer, stream):
-                challenge = self.request(peer, stream)
-                secret = Path(challenge["path"]).read_bytes()
-                digest = hmac.new(secret, f'LocalAuth/v1:{challenge["id"]}:{challenge["nonce"]}'.encode(),
-                                  hashlib.sha256).hexdigest()
-                peer.sendall(encode({"type": "response", "digest": digest}))
-                self.assertTrue(receive(stream)["ok"])
+                response = b"RESPONSE " + self.request(peer, stream)
+                peer.sendall(response)
+                self.assertEqual(receive(stream), "OK")
             with self.connection(port) as (peer, stream):
                 self.request(peer, stream)
-                peer.sendall(encode({"type": "response", "digest": digest}))
-                self.assertFalse(receive(stream)["ok"])
+                peer.sendall(response)
+                self.assertEqual(receive(stream), "ERR")
             result = self.run_client(port)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(list(self.directory.iterdir()), [])
@@ -258,11 +237,9 @@ class Examples(unittest.TestCase):
                 self.finish(process, 1)
 
     def test_client_rejects_invalid_server_messages(self):
-        cases = [encode({"type": "result", "ok": True}),
-                 encode({"type": "result", "ok": "false"}),
-                 encode({"type": "result", "ok": False}),
-                 encode({"type": "challenge", "id": "bad", "nonce": "0" * 64, "path": "/tmp/x"}),
-                 b"x" * 65537, b'{"type":"result","ok":false,"ok":true}\n']
+        cases = [b"LocalAuth 2.0\n", b"OK\n", b"LocalAuth 1.0\nOK\n",
+                 b"LocalAuth 1.0\nERR\n", b"LocalAuth 1.0\nCHALLENGE /tmp/x\n",
+                 b"x" * 65537]
         for data in cases:
             with self.subTest(data=data[:80]), socket.socket() as listener:
                 listener.bind(("127.0.0.1", 0))
@@ -275,8 +252,10 @@ class Examples(unittest.TestCase):
                     peer, _ = listener.accept()
                     with peer, peer.makefile("rb") as stream:
                         peer.settimeout(5)
-                        self.assertEqual(receive(stream)["type"], "request")
                         peer.sendall(data)
+                        if data.startswith(b"LocalAuth 1.0\n"):
+                            self.assertEqual(stream.readline(), AUTH)
+                        self.assert_closed(stream)
                     process.communicate(timeout=5)
                     self.assertNotEqual(process.returncode, 0)
                 finally:

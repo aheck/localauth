@@ -3,6 +3,7 @@
 #include "protocol.h"
 #include <charconv>
 #include <optional>
+#include <set>
 #include <vector>
 #if defined(_WIN32)
 #include <shellapi.h>
@@ -61,6 +62,7 @@ struct Options {
 inline Options parseOptions(int argc, char** argv, bool server) {
     const auto args = arguments(argc, argv);
     Options options;
+    if (server) options.timeout = std::chrono::seconds(300);
     std::set<std::string> seen;
     for (std::size_t i = 0; i < args.size(); ++i) {
         const auto& option = args[i];

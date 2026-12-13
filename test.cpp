@@ -68,50 +68,12 @@ void cryptoTests() {
         Detail::secureErase(bytes.data(), 0);
         check(bytes.front() == 0xa5, "Zero-length secure erase changed data");
     }
-    {
-        const std::string input(55, 'a');
-        check(Detail::hex(Detail::sha256({reinterpret_cast<const std::uint8_t*>(input.data()), input.size()})) ==
-              "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318", "SHA-256 boundary vector failed");
-    }
-    {
-        const std::string input(56, 'a');
-        check(Detail::hex(Detail::sha256({reinterpret_cast<const std::uint8_t*>(input.data()), input.size()})) ==
-              "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a", "SHA-256 boundary vector failed");
-    }
-    {
-        const std::string input(63, 'a');
-        check(Detail::hex(Detail::sha256({reinterpret_cast<const std::uint8_t*>(input.data()), input.size()})) ==
-              "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34", "SHA-256 boundary vector failed");
-    }
-    {
-        const std::string input(64, 'a');
-        check(Detail::hex(Detail::sha256({reinterpret_cast<const std::uint8_t*>(input.data()), input.size()})) ==
-              "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb", "SHA-256 boundary vector failed");
-    }
-    {
-        const std::string input(65, 'a');
-        check(Detail::hex(Detail::sha256({reinterpret_cast<const std::uint8_t*>(input.data()), input.size()})) ==
-              "635361c48bb9eab14198e76ea8ab7f1a41685d6ad62aa9146d301d4f17eb0ae0", "SHA-256 boundary vector failed");
-    }
-    {
-        const std::string input(128, 'a');
-        check(Detail::hex(Detail::sha256({reinterpret_cast<const std::uint8_t*>(input.data()), input.size()})) ==
-              "6836cf13bac400e9105071cd6af47084dfacad4e5e302c94bfed24e013afb73e", "SHA-256 boundary vector failed");
-    }
-
-    check(Detail::hex(Detail::sha256({})) ==
-          "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "SHA-256 empty vector failed");
-    // RFC 4231 case 2: zero-padding Jefe to 32 bytes preserves its HMAC key.
-    Detail::Bytes32 key{};
-    std::memcpy(key.data(), "Jefe", 4);
-    const std::string msg = "what do ya want for nothing?";
-    auto mac = Detail::hmacSha256(key, {reinterpret_cast<const std::uint8_t*>(msg.data()), msg.size()});
-    check(Detail::hex(mac) == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843", "HMAC-SHA256 vector failed");
-    for(unsigned i=0;i<32;++i)key[i]=static_cast<std::uint8_t>(i);
-    const std::string longMessage(128,'a');
-    check(Detail::hex(Detail::hmacSha256(key,{reinterpret_cast<const std::uint8_t*>(longMessage.data()),longMessage.size()})) ==
-          "acf2569f575039b8cbb14fa3039a4c58926d8cbc6453cdffef8a7bcd86d1173e", "Multi-block HMAC vector failed");
-
+    Detail::Bytes32 secret{}, decoded{};
+    check(Detail::randomBytes(secret), "Random token generation failed");
+    auto file = Detail::encodeToken(secret);
+    check(file.back() == '\n' && Detail::decodeHex(
+        {reinterpret_cast<const char*>(file.data()), 64}, decoded) &&
+        Detail::equal(secret, decoded), "Token encoding failed");
 }
 
 void hardeningTests() {
@@ -122,7 +84,7 @@ void hardeningTests() {
     server.setChallengeDirectory(directory.path);client.setChallengeDirectory(directory.path);
     auto challenge=server.createChallenge(user);
     check(bool(challenge), "Hardening fixture creation failed");
-    auto respond=[&] { return client.createResponse(challenge.id(),challenge.filePath(),challenge.nonce()); };
+    auto respond=[&] { return client.createResponse(challenge.filePath()); };
     check(bool(respond()), "Valid ACL rejected");
     check(!client.setTrustedServer(user+std::string("\0invalid",8)), "NUL trusted account accepted");
     check(!respond(), "Invalid trusted account did not fail closed");
@@ -146,15 +108,14 @@ void hardeningTests() {
     check(!respond(), "Wrong trusted owner accepted");
     check(client.setTrustedServer(user), "Cannot restore trusted owner");
 #endif
-    check(!client.createResponse(std::string(32,'f'),challenge.filePath(),challenge.nonce()), "Mismatched filename accepted");
-    check(!client.createResponse(challenge.id(),challenge.filePath(),"bad nonce"), "Malformed nonce accepted");
+    check(!client.createResponse(directory.path/"bad.challenge"), "Malformed filename accepted");
     TemporaryDirectory other;
     client.setChallengeDirectory(other.path);
     check(!respond(), "File outside configured directory accepted");
     client.setChallengeDirectory(directory.path);
 
     // Creation collisions must preserve the existing file and be distinguishable.
-    Detail::Bytes32 secret{};
+    auto secret=Detail::encodeToken(Detail::Bytes32{});
     auto identity=Detail::identityFor(user);
     check(bool(identity), "Cannot resolve test identity");
     auto collision=Detail::createProtected(challenge.filePath(),secret,*identity);
@@ -165,11 +126,15 @@ void hardeningTests() {
     std::filesystem::create_hard_link(challenge.filePath(),link);
     check(!respond(), "Hard-linked challenge accepted");
     std::filesystem::remove(link);
-    for(auto length:{0,31,33}) {
+    for(auto length:{0,32,64,66}) {
         std::filesystem::resize_file(challenge.filePath(),length);
         check(!respond(), "Malformed file length accepted");
     }
-    std::filesystem::resize_file(challenge.filePath(),32);
+    std::filesystem::resize_file(challenge.filePath(),65);
+    check(!respond(), "Malformed token accepted");
+    std::filesystem::remove(challenge.filePath());
+    check(!Detail::createProtected(challenge.filePath(),secret,*identity) && respond(),
+          "Cannot restore valid challenge");
 #if defined(_WIN32)
     std::array<std::uint8_t,SECURITY_MAX_SID_SIZE> everyone{};
     DWORD sidSize=DWORD(everyone.size());
@@ -241,10 +206,10 @@ void lifecycleTests() {
     server.setChallengeTimeout(std::chrono::seconds(1));
     auto expired=server.createChallenge(user),swept=server.createChallenge(user);
     check(bool(expired)&&bool(swept), "Expiry fixtures failed");
-    auto response=client.createResponse(expired.id(),expired.filePath(),expired.nonce());
+    auto response=client.createResponse(expired.filePath());
     check(bool(response), "Expiry response failed");
     std::this_thread::sleep_for(std::chrono::milliseconds(1100));
-    check(server.verifyResponse(expired.id(),response.digest()).error()==AuthError::ChallengeExpired, "Expired response accepted");
+    check(server.verifyResponse(expired.id(),response.token()).error()==AuthError::ChallengeExpired, "Expired response accepted");
     server.clearExpiredChallenges();
     check(!std::filesystem::exists(expired.filePath())&&!std::filesystem::exists(swept.filePath()), "Expired files remain");
     server.setChallengeTimeout(std::chrono::seconds(30));
@@ -257,8 +222,8 @@ void lifecycleTests() {
                 for(int j=0;j<8;++j) {
                     auto c=server.createChallenge(user);
                     if(!c){++failures;continue;}
-                    auto r=client.createResponse(c.id(),c.filePath(),c.nonce());
-                    if(!r||!server.verifyResponse(c.id(),r.digest()))++failures;
+                    auto r=client.createResponse(c.filePath());
+                    if(!r||!server.verifyResponse(c.id(),r.token()))++failures;
                 }
             } catch(...) { ++failures; }
         });
@@ -266,13 +231,13 @@ void lifecycleTests() {
     check(failures==0, "Concurrent authentication failed");
     auto c=server.createChallenge(user);
     check(bool(c), "Replay race fixture failed");
-    auto r=client.createResponse(c.id(),c.filePath(),c.nonce());
+    auto r=client.createResponse(c.filePath());
     check(bool(r), "Replay race response failed");
     std::atomic<int> successes{0};
     {
         std::vector<std::thread> threads;
         Detail::ScopeExit join([&] { for(auto& thread:threads)thread.join(); });
-        for(int i=0;i<8;++i)threads.emplace_back([&] { if(server.verifyResponse(c.id(),r.digest()))++successes; });
+        for(int i=0;i<8;++i)threads.emplace_back([&] { if(server.verifyResponse(c.id(),r.token()))++successes; });
     }
     check(successes==1, "Concurrent replay was not consumed exactly once");
     check(std::filesystem::is_empty(directory.path), "Concurrent tests left challenge files");
@@ -306,17 +271,17 @@ int crossAccountTests() {
         if(setgroups(0,nullptr)||setgid(targetGid)||setuid(targetUid))_exit(10);
         try {
             AuthClient client;client.setChallengeDirectory(directory.path);
-            if(client.createResponse(allowed.id(),allowed.filePath(),allowed.nonce()))_exit(11);
+            if(client.createResponse(allowed.filePath()))_exit(11);
             if(!client.setTrustedServer(owner))_exit(12);
-            auto response=client.createResponse(allowed.id(),allowed.filePath(),allowed.nonce());
+            auto response=client.createResponse(allowed.filePath());
             if(!response)_exit(13);
-            if(client.createResponse(replaced.id(),replaced.filePath(),replaced.nonce()))_exit(19);
-            if(client.createResponse(denied.id(),denied.filePath(),denied.nonce()))_exit(14);
+            if(client.createResponse(replaced.filePath()))_exit(19);
+            if(client.createResponse(denied.filePath()))_exit(14);
             // Verify actual OS denial as well as our client's policy checks.
             int fd=open(denied.filePath().c_str(),O_RDONLY);
             if(fd>=0){close(fd);_exit(15);}
             if(errno!=EACCES)_exit(16);
-            if(write(pipeFd[1],response.digest().data(),response.digest().size())!=64)_exit(17);
+            if(write(pipeFd[1],response.token().data(),response.token().size())!=64)_exit(17);
             _exit(0);
         } catch(...) { _exit(18); }
     }
@@ -324,9 +289,9 @@ int crossAccountTests() {
     do { waited=waitpid(pid,&status,0); } while(waited<0&&errno==EINTR);
     if(waited!=pid||!WIFEXITED(status)||WEXITSTATUS(status)!=0)
         throw std::runtime_error("Cross-account child failed with status "+std::to_string(status));
-    std::array<char,64> digest{};
-    check(read(pipeFd[0],digest.data(),digest.size())==64, "Missing child response");
-    check(bool(server.verifyResponse(allowed.id(),std::string_view(digest.data(),digest.size()))), "Cross-account authentication failed");
+    std::array<char,64> token{};
+    check(read(pipeFd[0],token.data(),token.size())==64, "Missing child response");
+    check(bool(server.verifyResponse(allowed.id(),std::string_view(token.data(),token.size()))), "Cross-account authentication failed");
     std::cout << "cross-account: OK\n";
     return 0;
 #endif
@@ -342,29 +307,29 @@ void authenticationTests() {
     client.setChallengeDirectory(directory.path);
     auto challenge = server.createChallenge(user);
     check(bool(challenge), "Challenge creation failed (check filesystem ACL support)");
-    auto response = client.createResponse(challenge.id(), challenge.filePath(), challenge.nonce());
+    auto response = client.createResponse(challenge.filePath());
     check(bool(response), "Challenge read failed");
-    auto result = server.verifyResponse(challenge.id(), response.digest());
+    auto result = server.verifyResponse(challenge.id(), response.token());
     check(bool(result) && result.userName() == user, "Authentication failed");
     check(!std::filesystem::exists(challenge.filePath()), "Verified challenge file remains");
-    check(server.verifyResponse(challenge.id(), response.digest()).error() == AuthError::ChallengeNotFound, "Replay accepted");
+    check(server.verifyResponse(challenge.id(), response.token()).error() == AuthError::ChallengeNotFound, "Replay accepted");
     server.setAllowedUsers({});
     check(server.createChallenge(user).error() == AuthError::UserNotAllowed, "Empty allowlist accepted user");
     server.setAllowedUsers({user});
     challenge = server.createChallenge(user);
     check(bool(challenge), "Allowlisted user rejected");
-    check(server.verifyResponse(challenge.id(), "invalid").error() == AuthError::InvalidResponse, "Malformed digest accepted");
-    check(server.verifyResponse(challenge.id(), response.digest()).error() == AuthError::ChallengeNotFound, "Invalid attempt did not consume challenge");
+    check(server.verifyResponse(challenge.id(), "invalid").error() == AuthError::InvalidResponse, "Malformed token accepted");
+    check(server.verifyResponse(challenge.id(), response.token()).error() == AuthError::ChallengeNotFound, "Invalid attempt did not consume challenge");
     challenge=server.createChallenge(user);
-    check(bool(challenge), "Invalid-digest fixture failed");
-    check(server.verifyResponse(challenge.id(),std::string(64,'0')).error()==AuthError::InvalidResponse, "Wrong digest accepted");
+    check(bool(challenge), "Invalid-token fixture failed");
+    check(server.verifyResponse(challenge.id(),std::string(64,'0')).error()==AuthError::InvalidResponse, "Wrong token accepted");
     server.setMaximumChallenges(1);
     challenge = server.createChallenge(user);
     check(bool(challenge), "Challenge creation failed");
     check(server.createChallenge(user).error() == AuthError::TooManyChallenges, "Challenge limit ignored");
     server.cancelChallenge(challenge.id());
     check(!std::filesystem::exists(challenge.filePath()), "Canceled challenge file remains");
-    check(server.verifyResponse(challenge.id(), response.digest()).error() == AuthError::ChallengeNotFound, "Canceled challenge accepted");
+    check(server.verifyResponse(challenge.id(), response.token()).error() == AuthError::ChallengeNotFound, "Canceled challenge accepted");
     std::filesystem::path pendingPath;
     {
         AuthServer temporary;

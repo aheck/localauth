@@ -1,6 +1,4 @@
-json_dep = dependency('nlohmann_json', version: '>=3.12.0',
-  fallback: ['nlohmann_json', 'nlohmann_json_dep'])
-example_deps = [localauth_dep, json_dep]
+example_deps = [localauth_dep]
 if platform == 'windows'
   example_deps += [cpp.find_library('ws2_32'), cpp.find_library('shell32')]
 endif

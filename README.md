@@ -1,7 +1,7 @@
 # LocalAuth
 
 C++20 header-only challenge-response authentication using ACL-protected files.
-The library has no networking code. Uses SHA-256/HMAC-SHA-256 implemented in the header.
+The library has no networking code. Each protected file contains a single-use random token.
 
 ## Example
 
@@ -13,15 +13,17 @@ if (!server.setAllowedUsers({"alice", "bob"})) {
     return;
 }
 auto challenge = server.createChallenge("alice");
-// Send challenge.id(), challenge.filePath(), challenge.nonce() over your transport.
-// Client: 
+if (!challenge) return;
+// Keep challenge.id() with this connection and send only challenge.filePath().
+// Client
 LocalAuth::AuthClient client;
 // Required when the server runs under a different OS account:
 if (!client.setTrustedServer("server-account")) return;
 // Obtain this account name from trusted configuration, not the network.
-auto response = client.createResponse(challenge.id(), challenge.filePath(), challenge.nonce());
-// Send response.digest() back over your transport.
-auto result = server.verifyResponse(challenge.id(), response.digest());
+auto response = client.createResponse(challenge.filePath());
+if (!response) return;
+// Send response.token() back over your transport.
+auto result = server.verifyResponse(challenge.id(), response.token());
 ```
 
 Configure both sides with `setChallengeDirectory(path)`; defaults are `/tmp` on Linux/macOS and the Windows directory's `Temp` child on Windows.
@@ -56,8 +58,8 @@ Meson supplies the include path, thread dependency, and Windows `bcrypt` and
 require libacl.
 
 The `crypto`, `authentication`, `hardening`, and `lifecycle` suites run on all
-three platforms, including in release builds. They cover crypto padding/block
-boundaries, malformed files and responses, restrictive ACLs, trusted ownership,
+three platforms, including in release builds. They cover token encoding and secure
+erasure, malformed files and responses, restrictive ACLs, trusted ownership,
 replay, expiration, cleanup, and concurrent authentication. POSIX tests also
 reject symlinks and FIFOs; all platforms reject hard links and directories.
 Tests require a temporary filesystem with ACL and hard-link support.
@@ -78,10 +80,7 @@ project. The consuming project must also enable C++20.
 
 The optional C++ examples authenticate over TCP on `127.0.0.1`. The server
 handles one connection at a time, with one authentication attempt per connection.
-They use [nlohmann/json](https://github.com/nlohmann/json) 3.12 or newer. Meson
-uses an installed copy or downloads the pinned, checksum-verified 3.12.0 release.
-This dependency is only needed when examples are enabled; the library remains
-header-only and does not depend on JSON or sockets.
+The examples require no additional C++ libraries. Integration tests use Python 3.
 
 ```sh
 meson setup build -Dexamples=true
@@ -89,10 +88,6 @@ meson setup build -Dexamples=true
 meson compile -C build
 meson test -C build --print-errorlogs
 ```
-
-If downloading dependencies is undesirable, install nlohmann/json first and
-configure with `--wrap-mode=nodownload`. When both `tests` and `examples` are
-enabled, Python 3 is required for the integration tests.
 
 For a same-account demonstration on Linux/macOS, run these commands from the
 repository root in the first terminal:
@@ -129,8 +124,9 @@ accepting another connection. Stop it with Ctrl+C when idle. `--once` exits
 after one session or failed attempt, returning 0 for successful authentication
 and 1 for failure.
 
-Both programs accept `--port PORT` (default 4242), `--timeout SECONDS` (default
-10, range 1–300), and `--directory PATH`. The directory must already exist; when
+Both programs accept `--port PORT` (default 4242), `--timeout SECONDS` (1–300),
+and `--directory PATH`. The server defaults to 300 seconds for manual login and
+the client defaults to 10 seconds. The directory must already exist. When
 omitted, the library's platform default applies. The server also accepts port 0
 to select a free port and prints the chosen port. `--allow USER` is required and
 can be repeated. Run either program with `--help` for its usage.
@@ -145,38 +141,57 @@ directory on POSIX); the same-account demo directory may need traversal
 permissions adjusted by its owner. The client otherwise trusts its own OS
 identity. Never obtain `--trusted-server` or `--directory` from the connection.
 
-### JSON-lines protocol (version 1)
+### Manual login with netcat
 
-Each message is one UTF-8 JSON object followed by LF. CRLF is also accepted.
-Strings use JSON escaping, including paths containing spaces or backslashes.
-The following illustrates the exchange; the abbreviated hex values must be
-replaced with full-length values on the wire:
+Start the server from the repository root and leave netcat connected while reading the file.
+The five-minute default starts when netcat connects. A timeout deletes the file.
 
-```json
-{"type":"request","version":1,"user":"alice"}
-{"type":"challenge","id":"…","nonce":"…","path":"/tmp/localauth-….challenge"}
-{"type":"response","digest":"…"}
-{"type":"result","ok":true}
+```sh
+mkdir -p demo-challenges
+./build/examples/localauth-server --allow "$(id -un)" --directory ./demo-challenges
 ```
 
-- The client sends `request`; the server sends `challenge` or an early
-  `{"type":"result","ok":false}` if it cannot issue a challenge.
-- After a challenge, the client sends `response`; the server verifies it, sends
-  `result`, and closes on failure. Only the digest comes back and the server
-  keeps the challenge ID in that connection's state. Successful identity comes
-  from `AuthResult::userName()`.
-- IDs contain exactly 32 lowercase ASCII hex characters. Nonces and digests
-  contain exactly 64. Account names and paths are nonempty UTF-8 strings of at
-  most 32,767 bytes with no embedded NULs. `version` must be the integer 1 and
-  `ok` must be a JSON boolean.
-- Lines are limited to 65,536 bytes excluding LF, including JSON escaping and
-  any CR. Fields must match the message exactly. Duplicate keys, nested values,
-  unknown fields, malformed JSON, and unexpected message types are rejected.
-  Raw NUL bytes and unterminated lines are invalid.
+In another terminal run `nc 127.0.0.1 4242`. Wait for the greeting, then type
+`AUTH` followed by a space and your account name. In this example Alice
+types the lines marked C and the server sends the lines marked S. Omit the
+labels when typing.
+
+```text
+S: LocalAuth 1.0
+C: AUTH alice
+S: CHALLENGE /home/alice/demo-challenges/localauth-0123456789abcdef0123456789abcdef.challenge
+C: RESPONSE <paste the 64 characters from the file here>
+S: OK
+C: hello
+S: hello
+```
+
+For this same-account demo, use a third terminal to read the file with
+`cat -- "/path/to/the/file"` after checking it belongs to your own test server
+in the expected directory. Copy only its contents after `RESPONSE `. Never
+execute text supplied by a peer. Manual login bypasses the C++ client's
+ownership and ACL checks. Use it only with a trusted test server.
+
+### LocalAuth 1.0 wire protocol
+
+This replaces the previous JSON and HMAC exchange. Upgrade both ends together.
+The C++ client now calls `createResponse(path)` and sends `response.token()`.
+
+- The server sends exactly `LocalAuth 1.0` first. The client checks the greeting
+  before sending `AUTH <user>`.
+- The server sends `CHALLENGE <path>` or denies access with `ERR`. The server
+  keeps the challenge ID on the connection that requested it.
+- The file contains 32 random bytes encoded as 64 lowercase hexadecimal
+  characters followed by LF. The client sends `RESPONSE <token>`. The server
+  replies `OK` on success or `ERR` on failure and closes failed sessions.
+- Commands are case-sensitive and end in LF or CRLF. The argument is everything
+  after the first space. Account names and paths use UTF-8, occupy 1 to 32,767
+  bytes and cannot contain ASCII control characters. Spaces need no escaping.
+  Lines are limited to 65,536 bytes excluding LF.
 - One deadline covers the whole handshake (including connect on the client).
   Partial reads or writes never reset it. Protocol errors and timeouts close
   the connection; disconnects and failures cancel pending challenges. Invalid
-  digests consume the challenge. Detailed failures are logged locally.
+  tokens consume the challenge. Detailed failures are logged locally.
 - After success, the server echoes plain LF-terminated lines up to 65,536
   bytes excluding LF. It waits indefinitely for input. Each server write
   and each client send/receive round trip gets a fresh timeout.
@@ -187,7 +202,7 @@ educational example, not a concurrent service. Forcefully stopping it during a
 handshake can leave an orphan challenge file, as described below.
 
 The `examples` integration suite exercises the actual executables, fragmented
-messages, independent HMAC verification, failure handling, malformed JSON,
+messages, manual token responses, failure handling, malformed commands,
 replay rejection, deadlines, and challenge cleanup. CI enables it on Linux,
 macOS, and Windows.
 
@@ -196,12 +211,12 @@ macOS, and Windows.
 - File ownership, type, length, link count, and ACL are checked on the opened
   handle before reading. Only the generated restrictive ACL shape is accepted;
   broader or merely equivalent custom ACLs are intentionally rejected. The file
-  name must match the challenge ID.
+  name must match `localauth-<32 lowercase hex digits>.challenge`.
 - Windows files use a protected DACL to exclude inherited permissions. macOS
   grants the reader data and ACL-read access. Linux ACL xattrs use explicit
   little-endian encoding without a libacl dependency.
 - Scope guards close native handles and free ACL allocations on early returns
-  and exceptions. Secret buffers, HMAC pads, and SHA working buffers use secure
+  and exceptions. Fixed-size secret buffers use secure
   erase on destruction (`SecureZeroMemory`, `memset_s`, or `explicit_bzero`).
 - `AuthChallenge::systemError()` preserves filesystem/creation error details;
   `errorString()` includes that diagnostic. Creation retries only filename
@@ -210,13 +225,17 @@ macOS, and Windows.
 ## Security / limitations
 
 - This authenticates the ability to read a user-restricted file, **not the peer process's UID/SID**.
-- The caller must bind the challenge to the initiating TCP connection. HMAC does **not** encrypt or authenticate subsequent traffic, nor prevent active relay attacks.
-- The client must trust the server and its configured challenge directory. A malicious server could trick a client into HMAC-signing an attacker-chosen secret; this protocol is not mutual authentication.
+- Bind each challenge to the initiating connection. The file contains a bearer
+  token sent in cleartext by the examples. Anyone who obtains a live token can
+  present it on the corresponding connection. Keep tokens out of logs.
+- The client must trust the server and its configured challenge directory.
+  A malicious listener can relay a live challenge and response. The protocol
+  provides no encryption, mutual authentication or protection for later traffic.
 - Linux requires a filesystem supporting `system.posix_acl_access`; macOS requires extended ACL support. Some mount options and filesystem types will fail.
 - `C:\Windows\Temp` may not permit unprivileged file creation on every installation. Directory paths are configurable.
 - The directory must be reachable by the target user; the server must be able to create files there. Other principals with elevated privileges may still read files.
 - Configure a directory and parent directories that untrusted principals cannot rename or replace. Canonical path checks do not pin parent directory handles. On POSIX, use a server-owned directory or an appropriate sticky directory. File ownership/ACL checks cannot distinguish a malicious process running as the trusted owner, and do not provide mutual authentication.
 - The file remains on disk until verified, canceled, expired (on a server operation), or the server object is destroyed. A crash can leave orphan files.
-- Secure erase covers owned buffers; it does not guarantee removal of register spills, OS copies, swap, crash dumps, or data remaining on storage.
+- Secure erase excludes response strings and transport buffers; it does not guarantee removal of register spills, OS copies, swap, crash dumps, or data remaining on storage.
 - Linux tests have been run locally; Windows and macOS require native validation
   through the included CI workflow or a local build on those systems.

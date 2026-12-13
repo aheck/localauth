@@ -15,9 +15,7 @@ int main(int argc, char** argv) {
             return 0;
         }
 
-        if (options.user.size() > 32767) {
-            throw std::runtime_error("Account name too long");
-        }
+        validateField(options.user);
 
         LocalAuth::AuthClient client;
         if (options.directory) {
@@ -28,7 +26,7 @@ int main(int argc, char** argv) {
             throw std::runtime_error("Challenge directory must already exist");
         }
 
-        // Trust comes only from local configuration, never from received JSON.
+        // Trust comes only from local configuration, never from the connection.
         if (!options.trustedServer.empty() && !client.setTrustedServer(options.trustedServer)) {
             throw std::runtime_error("Cannot resolve the trusted server account");
         }
@@ -38,32 +36,21 @@ int main(int argc, char** argv) {
         auto socket = connectLoopback(options.port, deadline);
 
         Lines wire(socket, deadline);
-        wire.send(Json{{"type", "request"}, {"version", 1}, {"user", options.user}}.dump());
-
-        const auto challenge = receiveMessage(wire);
-
-        if (challenge.contains("type") && challenge["type"] == "result") {
-            if (readResult(challenge)) {
-                throw std::runtime_error("Unexpected success before challenge");
-            }
-
-            std::cerr << "Authentication denied\n";
-
-            return 1;
+        if (readCommand(wire) != greeting) {
+            throw std::runtime_error("Unsupported LocalAuth greeting");
         }
-
-        expectFields(challenge, "challenge", {"type", "id", "nonce", "path"});
-        const auto id = hexField(challenge, "id", 32);
-        const auto nonce = hexField(challenge, "nonce", 64);
-        const auto path = pathFromUtf8(stringField(challenge, "path", 32767));
-        const auto response = client.createResponse(id, path, nonce);
+        wire.send("AUTH " + options.user);
+        auto challenge = readCommand(wire);
+        if (challenge == "ERR") throw std::runtime_error("Authentication denied");
+        const auto path = pathFromUtf8(argument(std::move(challenge), "CHALLENGE "));
+        const auto response = client.createResponse(path);
 
         if (!response) {
             throw std::runtime_error(response.errorString());
         }
 
-        wire.send(Json{{"type", "response"}, {"digest", response.digest()}}.dump());
-        if (!readResult(receiveMessage(wire))) {
+        wire.send("RESPONSE " + response.token());
+        if (readCommand(wire) != "OK") {
             std::cerr << "Authentication denied\n";
             return 1;
         }

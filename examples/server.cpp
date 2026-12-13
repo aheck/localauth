@@ -5,24 +5,19 @@
 namespace {
 bool authenticate(LocalAuth::AuthServer& server, Example::Lines& wire) {
     using namespace Example;
-    const auto request = receiveMessage(wire);
-    expectFields(request, "request", {"type", "version", "user"});
-    if (!request["version"].is_number_integer() || request["version"] != 1) {
-        throw std::runtime_error("Unsupported protocol version");
-    }
-
-    const auto user = stringField(request, "user", 32767);
+    wire.send(greeting);
+    const auto user = argument(readCommand(wire), "AUTH ");
     const auto challenge = server.createChallenge(user);
     if (!challenge) {
         std::cerr << "Challenge rejected: " << challenge.errorString()
                   << " (error " << static_cast<int>(challenge.error()) << ")\n";
-        sendResult(wire, false);
+        wire.send("ERR");
 
         return false;
     }
 
     // The connection owns this challenge. Cancel even if sending, receiving,
-    // JSON validation, or verification throws. Verification already consumes it.
+    // parsing, or verification throws. Verification already consumes it.
     struct PendingChallenge {
         LocalAuth::AuthServer& server;
         const std::string& id;
@@ -30,20 +25,15 @@ bool authenticate(LocalAuth::AuthServer& server, Example::Lines& wire) {
     } pending{server, challenge.id()};
 
     const auto path = pathToUtf8(challenge.filePath());
-    if (path.size() > 32767) {
-        throw std::runtime_error("Challenge path too long");
-    }
-
-    wire.send(Json{{"type", "challenge"}, {"id", challenge.id()},
-                   {"nonce", challenge.nonce()}, {"path", path}}.dump());
-    const auto response = receiveMessage(wire);
-    expectFields(response, "response", {"type", "digest"});
+    validateField(path);
+    wire.send("CHALLENGE " + path);
+    const auto response = argument(readCommand(wire), "RESPONSE ");
 
     // Never accept a challenge ID from the peer: use this connection's saved ID.
-    const auto result = server.verifyResponse(challenge.id(), hexField(response, "digest", 64));
-    sendResult(wire, bool(result));
+    const auto result = server.verifyResponse(challenge.id(), response);
+    wire.send(result ? "OK" : "ERR");
     if (result) {
-        std::cout << "Authenticated " << Json(result.userName()).dump() << std::endl;
+        std::cout << "Authenticated " << result.userName() << std::endl;
     } else {
         std::cerr << "Authentication failed (error " << static_cast<int>(result.error()) << ")\n";
     }
@@ -58,7 +48,7 @@ int main(int argc, char** argv) {
         if (options.help) {
             std::cout << "Usage: localauth-server --allow USER [--allow USER ...]\n"
                          "  [--port PORT] [--directory PATH] [--timeout SECONDS] [--once]\n"
-                         "Listens only on 127.0.0.1; defaults: port 4242, timeout 10 seconds.\n"
+                         "Listens only on 127.0.0.1; defaults: port 4242, timeout 300 seconds.\n"
                          "Port 0 selects a free port. --once exits after one attempt.\n";
             return 0;
         }
@@ -82,6 +72,7 @@ int main(int argc, char** argv) {
         Example::Network network;
         auto listener = Example::listenLoopback(options.port);
         std::cout << "Listening on 127.0.0.1:" << Example::localPort(listener) << std::endl;
+        std::cerr << "Handshake timeout: " << options.timeout.count() << " seconds from connection\n";
 
         do {
             auto socket = Example::acceptConnection(listener);
