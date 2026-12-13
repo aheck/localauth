@@ -86,11 +86,11 @@ void protocolTests() {
         auto response = local.receive(challenge + "\r");
         check(response && response->starts_with("RESPONSE ") && !local.finished(), "Missing response");
         auto reply = peer.receive(*response);
-        check(reply == "OK" && peer.finished() && peer.authenticated() && peer.userName() == user,
+        check(reply == "AUTH OK" && peer.finished() && peer.authenticated() && peer.userName() == user,
               "Server did not authenticate the verified user");
         check(!local.receive(reply) && local.finished() && local.authenticated(), "Client missed success");
         expectRejected(peer, *response);
-        expectRejected(local, "ERR");
+        expectRejected(local, "AUTH FAILED");
         check(peer.authenticated() && local.authenticated(), "Completed session changed state");
     }
     {
@@ -118,10 +118,10 @@ void protocolTests() {
         };
         auto one = makeResponse(a, first);
         auto two = makeResponse(b, second);
-        check(first.receive(two) == "ERR" && second.receive(one) == "ERR", "Swapped responses accepted");
+        check(first.receive(two) == "AUTH FAILED" && second.receive(one) == "AUTH FAILED", "Swapped responses accepted");
         check(!first.authenticated() && first.userName().empty(), "Failed server exposed identity");
-        check(!a.receive("ERR") && a.finished() && !a.authenticated(), "Denied result accepted");
-        expectRejected(b, "OK extra");
+        check(!a.receive("AUTH FAILED") && a.finished() && !a.authenticated(), "Denied result accepted");
+        expectRejected(b, "AUTH OK extra");
         check(!b.authenticated(), "Malformed result accepted");
     }
     check(std::filesystem::is_empty(directory.path), "Failed sessions leaked challenges");
@@ -131,15 +131,15 @@ void protocolTests() {
         expectRejected(local, "LocalAuth 1.0");
         ClientSession early(client, user);
         (void)early.receive("LocalAuth 1.0");
-        expectRejected(early, "OK");
-        check(!early.authenticated(), "Early OK accepted");
+        expectRejected(early, "AUTH OK");
+        check(!early.authenticated(), "Early AUTH OK accepted");
     }
     {
         check(server.setAllowedUsers({}), "Cannot configure denial");
         ServerSession peer(server);
         ClientSession local(client, user);
         auto reply = peer.receive(local.receive(peer.greeting()).value());
-        check(reply == "ERR" && peer.finished() && !peer.errorString().empty(), "Missing denial");
+        check(reply == "AUTH FAILED" && peer.finished() && !peer.errorString().empty(), "Missing denial");
         check(!local.receive(reply) && local.finished() && !local.authenticated(), "Early denial ignored");
     }
 }

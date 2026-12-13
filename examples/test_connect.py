@@ -80,7 +80,7 @@ with socket.create_connection(('127.0.0.1', int(sys.argv[1]))) as sock:
         sock.sendall(f"CHALLENGE {path}\n".encode())
         self.assertEqual(stream.readline(), b"RESPONSE " + token)
         path.unlink()
-        sock.sendall(b"OK\n" + payload)
+        sock.sendall(b"AUTH OK\n" + payload)
 
     def test_first_bytes_and_unrelated_port(self):
         def client(port):

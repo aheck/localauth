@@ -7,6 +7,8 @@
 namespace LocalAuth {
 namespace Protocol {
 inline constexpr char greeting[] = "LocalAuth 1.0";
+inline constexpr char success[] = "AUTH OK";
+inline constexpr char failure[] = "AUTH FAILED";
 inline constexpr std::size_t maximumLine = 65536; // Excludes LF, includes optional CR.
 
 inline void validateField(std::string_view value) {
@@ -59,7 +61,7 @@ public:
         return challenge_ ? result_.errorString() : challenge_.errorString();
     }
 
-    // Pass one line without LF. Send the final OK or ERR before switching or closing.
+    // Pass one line without LF. Send the final AUTH OK or AUTH FAILED before switching or closing.
     [[nodiscard]] std::string receive(std::string_view line) {
         if (finished()) throw std::logic_error("LocalAuth session already finished");
         try {
@@ -69,7 +71,7 @@ public:
                 challenge_ = server_.createChallenge(std::string(user));
                 if (!challenge_) {
                     state_ = State::Failed;
-                    return "ERR";
+                    return Protocol::failure;
                 }
                 state_ = State::Response;
                 const auto bytes = challenge_.filePath().u8string();
@@ -81,7 +83,7 @@ public:
             const auto token = Protocol::argument(line, "RESPONSE ");
             result_ = server_.verifyResponse(challenge_.id(), token);
             state_ = result_ ? State::Authenticated : State::Failed;
-            return result_ ? "OK" : "ERR";
+            return result_ ? Protocol::success : Protocol::failure;
         } catch (...) {
             cancelPending();
             state_ = State::Failed;
@@ -119,7 +121,7 @@ public:
             state_ = State::Challenge;
             return request;
         }
-        if (line == "ERR") return std::nullopt;
+        if (line == Protocol::failure) return std::nullopt;
         if (previous == State::Challenge) {
             const auto path = Protocol::argument(line, "CHALLENGE ");
             const auto response = client_.createResponse(std::filesystem::path(
@@ -129,7 +131,7 @@ public:
             state_ = State::Result;
             return reply;
         }
-        if (line != "OK") throw std::invalid_argument("Unexpected LocalAuth result");
+        if (line != Protocol::success) throw std::invalid_argument("Unexpected LocalAuth result");
         state_ = State::Authenticated;
         return std::nullopt;
     }

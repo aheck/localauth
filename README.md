@@ -68,8 +68,8 @@ if (session.authenticated()) {
 }
 ```
 
-The server returns a line for every valid step, including the final `OK` or
-`ERR`. Queue that line before switching protocols or closing. The verified
+The server returns a line for every valid step, including the final `AUTH OK` or
+`AUTH FAILED`. Queue that line before switching protocols or closing. The verified
 identity is available through `userName()` after success. Keep `errorString()`
 local. Destroying a session cancels its pending challenge.
 
@@ -102,7 +102,7 @@ operations are synchronous and may need a worker thread.
   to each outgoing line. Limit input while buffering to
   `LocalAuth::Protocol::maximumLine` bytes before LF.
 - Stop feeding lines as soon as `finished()` is true. On success, preserve
-  any remaining bytes for the application, including data received with `OK`.
+  any remaining bytes for the application, including data received with `AUTH OK`.
 - Enforce a handshake deadline in the transport. On timeout, disconnect or
   exception, close the connection and destroy the session. Malformed commands
   and unreadable challenges throw. An ordinary denial ends both sessions
@@ -268,7 +268,7 @@ S: LocalAuth 1.0
 C: AUTH alice
 S: CHALLENGE /home/alice/demo-challenges/localauth-0123456789abcdef0123456789abcdef.challenge
 C: RESPONSE <paste the 64 characters from the file here>
-S: OK
+S: AUTH OK
 C: hello
 S: hello
 ```
@@ -286,11 +286,11 @@ The C++ client now calls `createResponse(path)` and sends `response.token()`.
 
 - The server sends exactly `LocalAuth 1.0` first. The client checks the greeting
   before sending `AUTH <user>`.
-- The server sends `CHALLENGE <path>` or denies access with `ERR`. The server
+- The server sends `CHALLENGE <path>` or denies access with `AUTH FAILED`. The server
   keeps the challenge ID on the connection that requested it.
 - The file contains 32 random bytes encoded as 64 lowercase hexadecimal
   characters followed by LF. The client sends `RESPONSE <token>`. The server
-  replies `OK` on success or `ERR` on failure and closes failed sessions.
+  replies `AUTH OK` on success or `AUTH FAILED` on failure and closes failed sessions.
 - Commands are case-sensitive and end in LF or CRLF. The argument is everything
   after the first space. Account names and paths use UTF-8, occupy 1 to 32,767
   bytes and cannot contain ASCII control characters. Spaces need no escaping.

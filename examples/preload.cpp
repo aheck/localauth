@@ -54,7 +54,7 @@ int connect(int fd, const sockaddr* address, socklen_t length) {
         if (result != 0 && errno != EINPROGRESS && errno != EINTR) return -1;
         started = true;
         if (result != 0) finishConnect(socket, deadline);
-        // OK and the first application bytes can arrive in the same packet.
+        // AUTH OK and the first application bytes can arrive in the same packet.
         Lines wire(socket, deadline, false);
         authenticate(wire, options);
         return 0;

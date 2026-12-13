@@ -130,7 +130,7 @@ class Examples(unittest.TestCase):
             response = b"RESPONSE " + self.challenge(stream)
             for start in range(0, len(response), 3):
                 peer.sendall(response[start:start + 3])
-            self.assertEqual(receive(stream), "OK")
+            self.assertEqual(receive(stream), "AUTH OK")
             peer.sendall(b"one\ntwo\n")
             self.assertEqual(stream.readline(), b"one\n")
             self.assertEqual(stream.readline(), b"two\n")
@@ -146,7 +146,7 @@ class Examples(unittest.TestCase):
             denied = "root" if os.geteuid() != 0 else "nobody"
         with self.server() as (process, port), self.connection(port) as (peer, stream):
             peer.sendall(f"AUTH {denied}\n".encode())
-            self.assertEqual(receive(stream), "ERR")
+            self.assertEqual(receive(stream), "AUTH FAILED")
             self.finish(process, 1)
 
     def test_bad_requests(self):
@@ -166,7 +166,7 @@ class Examples(unittest.TestCase):
                 with self.connection(port) as (peer, stream):
                     self.request(peer, stream)
                     peer.sendall(b"RESPONSE " + token + b"\n")
-                    self.assertEqual(receive(stream), "ERR")
+                    self.assertEqual(receive(stream), "AUTH FAILED")
                     self.assert_closed(stream)
                 self.finish(process, 1)
 
@@ -181,7 +181,7 @@ class Examples(unittest.TestCase):
         with self.server() as (process, port), self.connection(port) as (peer, stream):
             peer.sendall(AUTH + b"RESPONSE " + b"0" * 64 + b"\n")
             self.assertTrue(receive(stream).startswith("CHALLENGE "))
-            self.assertEqual(receive(stream), "ERR")
+            self.assertEqual(receive(stream), "AUTH FAILED")
             self.finish(process, 1)
 
     def test_crlf_and_line_limit(self):
@@ -189,7 +189,7 @@ class Examples(unittest.TestCase):
             peer.sendall(AUTH[:-1] + b"\r\n")
             token = self.challenge(stream)
             peer.sendall(b"RESPONSE " + token[:-1] + b"\r\n")
-            self.assertEqual(receive(stream), "OK")
+            self.assertEqual(receive(stream), "AUTH OK")
             line = b"x" * 65536
             peer.sendall(line + b"\n")
             self.assertEqual(stream.readline(), line + b"\n")
@@ -213,11 +213,11 @@ class Examples(unittest.TestCase):
             with self.connection(port) as (peer, stream):
                 response = b"RESPONSE " + self.request(peer, stream)
                 peer.sendall(response)
-                self.assertEqual(receive(stream), "OK")
+                self.assertEqual(receive(stream), "AUTH OK")
             with self.connection(port) as (peer, stream):
                 self.request(peer, stream)
                 peer.sendall(response)
-                self.assertEqual(receive(stream), "ERR")
+                self.assertEqual(receive(stream), "AUTH FAILED")
             result = self.run_client(port)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(list(self.directory.iterdir()), [])
@@ -237,8 +237,8 @@ class Examples(unittest.TestCase):
                 self.finish(process, 1)
 
     def test_client_rejects_invalid_server_messages(self):
-        cases = [b"LocalAuth 2.0\n", b"OK\n", b"LocalAuth 1.0\nOK\n",
-                 b"LocalAuth 1.0\nERR\n", b"LocalAuth 1.0\nCHALLENGE /tmp/x\n",
+        cases = [b"LocalAuth 2.0\n", b"AUTH OK\n", b"LocalAuth 1.0\nAUTH OK\n",
+                 b"LocalAuth 1.0\nAUTH FAILED\n", b"LocalAuth 1.0\nCHALLENGE /tmp/x\n",
                  b"x" * 65537]
         for data in cases:
             with self.subTest(data=data[:80]), socket.socket() as listener:
