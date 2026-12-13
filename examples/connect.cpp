@@ -1,4 +1,5 @@
 #include "options.h"
+#include "LocalAuthProtocol.h"
 #include <cstdlib>
 #include <iostream>
 #include <pwd.h>
@@ -34,7 +35,7 @@ int main(int argc, char** argv) {
             if (!account) throw std::runtime_error("Cannot resolve current user");
             user = account->pw_name;
         }
-        Example::validateField(user);
+        LocalAuth::Protocol::validateField(user);
         auto library = std::filesystem::read_symlink("/proc/self/exe").parent_path() /
                        "liblocalauth-connect.so";
         // The dynamic linker has no escaping for separators in LD_PRELOAD.

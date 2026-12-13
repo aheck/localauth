@@ -1,11 +1,9 @@
 #pragma once
 #include "options.h" // Winsock must precede windows.h.
-#include "LocalAuth.h"
+#include "LocalAuthProtocol.h"
 
 namespace Example {
 inline void authenticate(Lines& wire, const Options& options) {
-    validateField(options.user);
-
     LocalAuth::AuthClient client;
     if (options.directory) {
         client.setChallengeDirectory(*options.directory);
@@ -20,20 +18,10 @@ inline void authenticate(Lines& wire, const Options& options) {
         throw std::runtime_error("Cannot resolve the trusted server account");
     }
 
-    if (readCommand(wire) != greeting) {
-        throw std::runtime_error("Unsupported LocalAuth greeting");
+    LocalAuth::ClientSession session(std::move(client), options.user);
+    while (!session.finished()) {
+        if (auto reply = session.receive(wire.receive())) wire.send(std::move(*reply));
     }
-    wire.send("AUTH " + options.user);
-    auto challenge = readCommand(wire);
-    if (challenge == "ERR") throw std::runtime_error("Authentication denied");
-    const auto path = pathFromUtf8(argument(std::move(challenge), "CHALLENGE "));
-    const auto response = client.createResponse(path);
-
-    if (!response) {
-        throw std::runtime_error(response.errorString());
-    }
-
-    wire.send("RESPONSE " + response.token());
-    if (readCommand(wire) != "OK") throw std::runtime_error("Authentication denied");
+    if (!session.authenticated()) throw std::runtime_error("Authentication denied");
 }
 } // namespace Example

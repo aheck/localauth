@@ -40,6 +40,76 @@ Client configuration must be completed before concurrent calls to `createRespons
 Server operations are serialized internally; changing the allowlist affects new
 challenges, while already issued challenges remain valid until consumed or expired.
 
+## Using the LocalAuth 1.0 state machines
+
+Include `LocalAuthProtocol.h` alongside `LocalAuth.h` to use the same handshake
+as the examples with your own transport. Each session belongs to one connection.
+It accepts one complete line per call and returns an owned string you can queue
+for writing. There are no socket, event loop or command-line dependencies.
+
+### Server
+
+Configure an `AuthServer` once and keep it alive for all its sessions. Create
+a `ServerSession` when you accept a connection and send the greeting immediately.
+This sketch uses your transport's `sendLine` and `readLine` functions.
+
+```cpp
+#include "LocalAuthProtocol.h"
+
+LocalAuth::ServerSession session(server);
+sendLine(session.greeting());
+while (!session.finished()) {
+    sendLine(session.receive(readLine()));
+}
+if (session.authenticated()) {
+    startApplication(session.userName());
+} else {
+    closeAfterWrites();
+}
+```
+
+The server returns a line for every valid step, including the final `OK` or
+`ERR`. Queue that line before switching protocols or closing. The verified
+identity is available through `userName()` after success. Keep `errorString()`
+local. Destroying a session cancels its pending challenge.
+
+### Client
+
+A `ClientSession` takes a snapshot of the configured `AuthClient`. Set the
+trusted server and challenge directory locally before constructing it.
+The client waits for the greeting and sends a line only when `receive()`
+returns a value.
+
+```cpp
+LocalAuth::ClientSession session(client, "alice");
+while (!session.finished()) {
+    if (auto reply = session.receive(readLine())) {
+        sendLine(*reply);
+    }
+}
+if (session.authenticated()) startApplication();
+else closeConnection();
+```
+
+### Event-driven transports
+
+Keep the session with the connection. For each complete handshake line,
+run one loop iteration from the corresponding example. Serialize calls per
+session. The methods do no network I/O, but account lookup and protected-file
+operations are synchronous and may need a worker thread.
+
+- Strip LF before calling `receive()`. A trailing CR is accepted. Append LF
+  to each outgoing line. Limit input while buffering to
+  `LocalAuth::Protocol::maximumLine` bytes before LF.
+- Stop feeding lines as soon as `finished()` is true. On success, preserve
+  any remaining bytes for the application, including data received with `OK`.
+- Enforce a handshake deadline in the transport. On timeout, disconnect or
+  exception, close the connection and destroy the session. Malformed commands
+  and unreadable challenges throw. An ordinary denial ends both sessions
+  with `authenticated()` false. Calling `receive()` after completion throws
+  `std::logic_error`.
+- Treat the response line as a credential. Do not log it.
+
 ## Build
 
 Install Meson 1.1 or newer, Ninja, and a C++20 compiler (GCC, Clang/Apple
@@ -57,7 +127,7 @@ Meson supplies the include path, thread dependency, and Windows `bcrypt` and
 `advapi32` libraries. macOS uses the SDK's ACL/membership APIs; Linux does not
 require libacl.
 
-The `crypto`, `authentication`, `hardening`, and `lifecycle` suites run on all
+The `crypto`, `authentication`, `protocol`, `hardening`, and `lifecycle` suites run on all
 three platforms, including in release builds. They cover token encoding and secure
 erasure, malformed files and responses, restrictive ACLs, trusted ownership,
 replay, expiration, cleanup, and concurrent authentication. POSIX tests also

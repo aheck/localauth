@@ -1,6 +1,7 @@
 #pragma once
 
-#include "protocol.h"
+#include "transport.h"
+#include <filesystem>
 #include <charconv>
 #include <optional>
 #include <set>
@@ -77,7 +78,7 @@ inline Options parseOptions(int argc, char** argv, bool server, bool defaultUser
         const auto& value = args[i];
         if (option == "--port") options.port = static_cast<std::uint16_t>(number(value, server ? 0 : 1, 65535));
         else if (option == "--timeout") options.timeout = std::chrono::seconds(number(value, 1, 300));
-        else if (option == "--directory") options.directory = pathFromUtf8(value);
+        else if (option == "--directory") options.directory = std::filesystem::path(std::u8string(value.begin(), value.end()));
         else if (option == "--allow") options.allowed.push_back(value);
         else if (option == "--user") options.user = value;
         else if (option == "--trusted-server") options.trustedServer = value;

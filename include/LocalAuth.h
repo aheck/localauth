@@ -34,6 +34,7 @@ SOFTWARE.
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -653,7 +654,7 @@ class AuthServer {
     };
 
     mutable std::mutex mutex_;
-    std::map<std::string,Pending> pending_;
+    std::map<std::string,Pending,std::less<>> pending_;
     std::filesystem::path directory_ = Detail::defaultDirectory();
     std::optional<std::vector<Detail::Identity>> allowed_; // nullopt = all users
     std::chrono::seconds timeout_{30};
@@ -811,7 +812,7 @@ public:
         std::lock_guard lock(mutex_);
         AuthResult result;
 
-        auto it = pending_.find(std::string(id));
+        auto it = pending_.find(id);
         if (it == pending_.end()) {
             result.error_ = AuthError::ChallengeNotFound;
             return result;
@@ -844,7 +845,7 @@ public:
 
     void cancelChallenge(std::string_view id) {
         std::lock_guard lock(mutex_);
-        auto it = pending_.find(std::string(id));
+        auto it = pending_.find(id);
 
         if (it != pending_.end()) {
             Detail::removeFile(it->second.path);

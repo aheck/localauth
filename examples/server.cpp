@@ -1,44 +1,20 @@
 #include "options.h" // Includes Winsock before LocalAuth's windows.h.
-#include "LocalAuth.h"
+#include "LocalAuthProtocol.h"
 #include <iostream>
 
 namespace {
 bool authenticate(LocalAuth::AuthServer& server, Example::Lines& wire) {
-    using namespace Example;
-    wire.send(greeting);
-    const auto user = argument(readCommand(wire), "AUTH ");
-    const auto challenge = server.createChallenge(user);
-    if (!challenge) {
-        std::cerr << "Challenge rejected: " << challenge.errorString()
-                  << " (error " << static_cast<int>(challenge.error()) << ")\n";
-        wire.send("ERR");
-
-        return false;
+    LocalAuth::ServerSession session(server);
+    wire.send(session.greeting());
+    while (!session.finished()) {
+        wire.send(session.receive(wire.receive()));
     }
-
-    // The connection owns this challenge. Cancel even if sending, receiving,
-    // parsing, or verification throws. Verification already consumes it.
-    struct PendingChallenge {
-        LocalAuth::AuthServer& server;
-        const std::string& id;
-        ~PendingChallenge() { server.cancelChallenge(id); }
-    } pending{server, challenge.id()};
-
-    const auto path = pathToUtf8(challenge.filePath());
-    validateField(path);
-    wire.send("CHALLENGE " + path);
-    const auto response = argument(readCommand(wire), "RESPONSE ");
-
-    // Never accept a challenge ID from the peer: use this connection's saved ID.
-    const auto result = server.verifyResponse(challenge.id(), response);
-    wire.send(result ? "OK" : "ERR");
-    if (result) {
-        std::cout << "Authenticated " << result.userName() << std::endl;
+    if (session.authenticated()) {
+        std::cout << "Authenticated " << session.userName() << std::endl;
     } else {
-        std::cerr << "Authentication failed (error " << static_cast<int>(result.error()) << ")\n";
+        std::cerr << session.errorString() << '\n';
     }
-
-    return bool(result);
+    return session.authenticated();
 }
 } // namespace
 

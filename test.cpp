@@ -1,4 +1,4 @@
-#include "LocalAuth.h"
+#include "LocalAuthProtocol.h"
 #include <iostream>
 #include <stdexcept>
 #include <atomic>
@@ -53,6 +53,96 @@ struct TemporaryDirectory {
         std::filesystem::remove_all(path, ec);
     }
 };
+
+void protocolTests() {
+    using namespace LocalAuth;
+    TemporaryDirectory directory;
+    const auto user = currentUser();
+    const auto request = "AUTH " + user;
+    AuthServer server;
+    AuthClient client;
+    server.setChallengeDirectory(directory.path);
+    client.setChallengeDirectory(directory.path);
+    check(server.setAllowedUsers({user}), "Cannot configure protocol test user");
+
+    auto expectRejected = [](auto& session, std::string_view line) {
+        try {
+            (void)session.receive(line);
+        } catch (const std::logic_error&) {
+            check(session.finished(), "Rejected message left session active");
+            return;
+        }
+        check(false, "Unexpected protocol message accepted");
+    };
+    {
+        ServerSession peer(server);
+        ClientSession local(client, user);
+        check(!peer.finished() && !local.finished() && peer.userName().empty(), "Bad initial state");
+        check(std::string_view(peer.greeting()) == "LocalAuth 1.0", "Wrong greeting");
+        auto auth = local.receive(peer.greeting());
+        check(auth == request, "Wrong request");
+        auto challenge = peer.receive(*auth + "\r");
+        check(challenge.starts_with("CHALLENGE ") && !peer.finished(), "Missing challenge");
+        auto response = local.receive(challenge + "\r");
+        check(response && response->starts_with("RESPONSE ") && !local.finished(), "Missing response");
+        auto reply = peer.receive(*response);
+        check(reply == "OK" && peer.finished() && peer.authenticated() && peer.userName() == user,
+              "Server did not authenticate the verified user");
+        check(!local.receive(reply) && local.finished() && local.authenticated(), "Client missed success");
+        expectRejected(peer, *response);
+        expectRejected(local, "ERR");
+        check(peer.authenticated() && local.authenticated(), "Completed session changed state");
+    }
+    {
+        ServerSession abandoned(server);
+        check(abandoned.receive(request).starts_with("CHALLENGE "), "Missing pending challenge");
+        check(!std::filesystem::is_empty(directory.path), "Challenge removed too soon");
+    }
+    check(std::filesystem::is_empty(directory.path), "Abandoned session leaked challenge");
+
+    for (const auto& bad : {std::string("RESPONSE "), request, std::string("RESPONSE a\0b", 12),
+                            std::string(Protocol::maximumLine + 1, 'x')}) {
+        ServerSession peer(server);
+        (void)peer.receive(request);
+        expectRejected(peer, bad);
+        check(!peer.authenticated() && std::filesystem::is_empty(directory.path), "Bad response leaked file");
+        expectRejected(peer, request);
+    }
+    {
+        ServerSession first(server), second(server);
+        ClientSession a(client, user), b(client, user);
+        auto makeResponse = [](ClientSession& local, ServerSession& peer) {
+            auto auth = local.receive(peer.greeting()).value();
+            auto challenge = peer.receive(auth);
+            return local.receive(challenge).value();
+        };
+        auto one = makeResponse(a, first);
+        auto two = makeResponse(b, second);
+        check(first.receive(two) == "ERR" && second.receive(one) == "ERR", "Swapped responses accepted");
+        check(!first.authenticated() && first.userName().empty(), "Failed server exposed identity");
+        check(!a.receive("ERR") && a.finished() && !a.authenticated(), "Denied result accepted");
+        expectRejected(b, "OK extra");
+        check(!b.authenticated(), "Malformed result accepted");
+    }
+    check(std::filesystem::is_empty(directory.path), "Failed sessions leaked challenges");
+    {
+        ClientSession local(client, user);
+        expectRejected(local, "LocalAuth 2.0");
+        expectRejected(local, "LocalAuth 1.0");
+        ClientSession early(client, user);
+        (void)early.receive("LocalAuth 1.0");
+        expectRejected(early, "OK");
+        check(!early.authenticated(), "Early OK accepted");
+    }
+    {
+        check(server.setAllowedUsers({}), "Cannot configure denial");
+        ServerSession peer(server);
+        ClientSession local(client, user);
+        auto reply = peer.receive(local.receive(peer.greeting()).value());
+        check(reply == "ERR" && peer.finished() && !peer.errorString().empty(), "Missing denial");
+        check(!local.receive(reply) && local.finished() && !local.authenticated(), "Early denial ignored");
+    }
+}
 
 void cryptoTests() {
     using namespace LocalAuth;
@@ -346,8 +436,9 @@ int main(int argc, char** argv) {
     try {
         const std::string suite = argc > 1 ? argv[1] : "all";
         check(suite == "all" || suite == "crypto" || suite == "authentication" ||
-              suite == "hardening" || suite == "lifecycle" || suite == "cross-account", "Unknown test suite");
+              suite == "protocol" || suite == "hardening" || suite == "lifecycle" || suite == "cross-account", "Unknown test suite");
         if (suite == "cross-account") return crossAccountTests();
+        if (suite == "all" || suite == "protocol") protocolTests();
         if (suite == "all" || suite == "crypto") cryptoTests();
         if (suite == "all" || suite == "authentication") authenticationTests();
         if (suite == "all" || suite == "hardening") hardeningTests();
