@@ -15,9 +15,15 @@ if platform == 'linux'
     dependencies: example_deps + [cpp.find_library('dl')],
     gnu_symbol_visibility: 'hidden')
   wrapper = executable('localauth-connect', 'connect.cpp', dependencies: example_deps)
+  accept_preload = shared_library('localauth-accept', 'accept_preload.cpp',
+    dependencies: example_deps + [cpp.find_library('dl')],
+    gnu_symbol_visibility: 'hidden')
+  accept_wrapper = executable('localauth-accept', 'accept.cpp', dependencies: example_deps)
   if get_option('tests')
     test('connect', python, args: [files('test_connect.py'), wrapper, example_server],
       depends: preload, timeout: 30)
+    test('accept', python, args: [files('test_accept.py'), accept_wrapper, wrapper],
+      depends: [accept_preload, preload], timeout: 40)
   endif
 endif
 

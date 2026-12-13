@@ -239,6 +239,52 @@ LocalAuth greeting and response before netcat receives control of the stream.
   can bypass the wrapper. Always require authentication on the server.
   The wrapper does not encrypt traffic or prevent relaying.
 
+### Run an unmodified server on Linux
+
+`localauth-accept` runs an existing server with LocalAuth on incoming TCP
+connections across all its listening ports. For example, serve a dedicated
+directory with Python's HTTP server.
+
+```sh
+mkdir -p demo-public
+echo 'Hello from Python' > demo-public/index.html
+./build/examples/localauth-accept --allow "$(id -un)" -- \
+    python3 -m http.server 8080 --bind 127.0.0.1 --directory demo-public
+```
+
+In a second terminal, run the matching client wrapper.
+
+```sh
+./build/examples/localauth-connect --port 8080 -- \
+    curl --noproxy '*' -fsS http://127.0.0.1:8080/
+```
+
+With a compatible server, the client prints `Hello from Python`. Verify
+that a plain connection receives `LocalAuth 1.0` and that unwrapped curl
+cannot retrieve the page before relying on the integration.
+
+- The server chooses its listening ports. The wrapper requires at least one
+  `--allow USER` and accepts repeated entries. Use `--timeout 300` for manual
+  testing. The default is 10 seconds. Keep the challenge directory outside
+  the served directory. Set `--directory` on both wrappers to change it.
+- `liblocalauth-accept.so` intercepts libc `accept()` and `accept4()` through
+  `LD_PRELOAD`. The library must be beside the launcher in a trusted directory.
+  The wrapped process and children inheriting its environment authenticate
+  each connection before the application receives the descriptor. The
+  application receives the authenticated stream without a username or token.
+- Both TCP endpoints must be loopback addresses (IPv4, IPv6 or IPv4-mapped
+  IPv6). The hook rejects other TCP connections, even on wildcard listeners.
+  Bind the server explicitly to loopback. Outgoing connections, Unix sockets
+  and already connected descriptors are unaffected.
+- Authentication blocks the accepting thread even on nonblocking listeners.
+  The wrapper closes failed connections and returns `ECONNABORTED`. Use a
+  server that retries transient accept errors. Slow peers can delay others.
+- **This wrapper cannot enforce authentication for arbitrary programs.**
+  Static executables, direct system calls, io_uring, secure execution, or a
+  loader that ignores the preload can leave a server unprotected. Use native
+  `ServerSession` integration when authentication must be enforced. Do not
+  wrap a server that already speaks LocalAuth.
+
 ### LocalAuth-protected HTTP server
 
 [http_server.cpp](examples/http_server.cpp) uses cpp-httplib's
