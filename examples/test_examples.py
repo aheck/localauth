@@ -2,6 +2,9 @@
 
 import contextlib
 import ctypes
+import http.client
+import json
+import shutil
 import os
 from pathlib import Path
 import queue
@@ -15,7 +18,9 @@ import unittest
 
 
 SERVER, CLIENT = map(str, map(Path, sys.argv[1:3]))
-del sys.argv[1:3]
+HTTP_SERVER = sys.argv[3] if len(sys.argv) > 3 else None
+WRAPPER = sys.argv[4] if len(sys.argv) > 4 else None
+del sys.argv[1:5]
 
 
 def current_user():
@@ -51,8 +56,8 @@ class Examples(unittest.TestCase):
         self.directory.mkdir()
 
     @contextlib.contextmanager
-    def server(self, once=True, timeout=3):
-        command = [SERVER, "--allow", USER, "--port", "0", "--directory", str(self.directory),
+    def server(self, once=True, timeout=3, executable=SERVER):
+        command = [executable, "--allow", USER, "--port", "0", "--directory", str(self.directory),
                    "--timeout", str(timeout)]
         if once:
             command.append("--once")
@@ -112,6 +117,54 @@ class Examples(unittest.TestCase):
             self.assertEqual(stream.read(1), b"")
         except ConnectionResetError:
             pass
+
+    @unittest.skipUnless(HTTP_SERVER, "HTTP example disabled")
+    def test_http_server(self):
+        request = b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+        with self.server(once=False, executable=HTTP_SERVER) as (process, port):
+            with self.connection(port) as (peer, stream):
+                peer.sendall(request)
+                self.assert_closed(stream)
+            with self.connection(port) as (peer, stream):
+                self.request(peer, stream)
+                peer.sendall(b"RESPONSE " + b"0" * 64 + b"\n")
+                self.assertEqual(receive(stream), "AUTH FAILED")
+                self.assert_closed(stream)
+            with self.connection(port) as (peer, stream):
+                token = self.request(peer, stream)
+                # The handshake reader must leave the entire request for cpp-httplib.
+                peer.sendall(b"RESPONSE " + token + request)
+                self.assertEqual(receive(stream), "AUTH OK")
+                self.assertEqual(stream.readline(), b"HTTP/1.1 200 OK\r\n")
+                headers = http.client.parse_headers(stream)
+                self.assertEqual(headers.get_content_type(), "application/json")
+                self.assertEqual(json.loads(stream.read(int(headers["Content-Length"]))),
+                                 {"message": "Hello from LocalAuth", "authenticated": True})
+            self.assertFalse(list(self.directory.iterdir()))
+            self.assertIsNone(process.poll())
+
+    @unittest.skipUnless(HTTP_SERVER, "HTTP example disabled")
+    def test_http_idle_timeout_after_authentication(self):
+        with self.server(once=False, timeout=1, executable=HTTP_SERVER) as (_, port):
+            with self.connection(port) as (peer, stream):
+                token = self.request(peer, stream)
+                peer.sendall(b"RESPONSE " + token.rstrip(b"\n") + b"\r\n")
+                self.assertEqual(receive(stream), "AUTH OK")
+                peer.settimeout(3)
+                self.assert_closed(stream)
+
+    @unittest.skipUnless(WRAPPER and shutil.which("curl"), "Requires HTTP example, wrapper and curl")
+    def test_http_curl(self):
+        with self.server(once=False, executable=HTTP_SERVER) as (_, port):
+            curl = ["curl", "-q", "--noproxy", "*", "-fsS", f"http://127.0.0.1:{port}/"]
+            direct = subprocess.run(curl, capture_output=True, timeout=6)
+            self.assertNotEqual(direct.returncode, 0)
+            self.assertNotIn(b"authenticated", direct.stdout)
+            wrapped = subprocess.run([WRAPPER, "--port", str(port), "--directory", str(self.directory),
+                                      "--", *curl], capture_output=True, timeout=6)
+            self.assertEqual(wrapped.returncode, 0, wrapped.stderr)
+            self.assertEqual(json.loads(wrapped.stdout),
+                             {"message": "Hello from LocalAuth", "authenticated": True})
 
     def test_real_client(self):
         for explicit_trust in (False, True):

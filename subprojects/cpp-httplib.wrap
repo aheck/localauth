@@ -1,0 +1,8 @@
+[wrap-file]
+directory = cpp-httplib-0.70.0
+source_url = https://codeload.github.com/yhirose/cpp-httplib/tar.gz/refs/tags/v0.70.0
+source_filename = cpp-httplib-0.70.0.tar.gz
+source_hash = 8692d235059c79e96967688f172e9db0ae3a3aebceeeadbe8606f28418775a48
+
+[provide]
+dependency_names = cpp-httplib

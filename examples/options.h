@@ -60,15 +60,19 @@ struct Options {
     bool help = false;
 };
 
-inline Options parseOptions(int argc, char** argv, bool server, bool defaultUser = false) {
+enum class Program { Client, Wrapper, EchoServer, HttpServer };
+
+inline Options parseOptions(int argc, char** argv, Program program) {
+    const bool server = program == Program::EchoServer || program == Program::HttpServer;
     const auto args = arguments(argc, argv);
     Options options;
+    if (program == Program::HttpServer) options.port = 8080;
     if (server) options.timeout = std::chrono::seconds(300);
     std::set<std::string> seen;
     for (std::size_t i = 0; i < args.size(); ++i) {
         const auto& option = args[i];
         if (option == "--help") { options.help = true; continue; }
-        if (server && option == "--once") { options.once = true; continue; }
+        if (program == Program::EchoServer && option == "--once") { options.once = true; continue; }
         const bool known = option == "--port" || option == "--timeout" || option == "--directory" ||
             (server ? option == "--allow" : option == "--user" || option == "--trusted-server");
         if (!known) throw std::runtime_error("Unknown option: " + option);
@@ -83,7 +87,7 @@ inline Options parseOptions(int argc, char** argv, bool server, bool defaultUser
         else if (option == "--user") options.user = value;
         else if (option == "--trusted-server") options.trustedServer = value;
     }
-    if (!options.help && (server ? options.allowed.empty() : (!defaultUser && options.user.empty())))
+    if (!options.help && (server ? options.allowed.empty() : (program == Program::Client && options.user.empty())))
         throw std::runtime_error(server ? "Specify at least one --allow USER" : "Specify --user USER");
     return options;
 }

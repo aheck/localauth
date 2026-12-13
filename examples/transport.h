@@ -107,9 +107,9 @@ inline void checkDeadline(Deadline deadline) {
 }
 
 // Every wait uses the original deadline, including retries and partial transfers.
-inline void waitReady(const Socket& socket, bool writing, Deadline deadline) {
+inline void waitReady(NativeSocket socket, bool writing, Deadline deadline) {
 #if !defined(_WIN32)
-    if (socket.get() >= FD_SETSIZE) throw std::runtime_error("Socket exceeds select capacity");
+    if (socket >= FD_SETSIZE) throw std::runtime_error("Socket exceeds select capacity");
 #endif
     for (;;) {
         checkDeadline(deadline);
@@ -121,12 +121,12 @@ inline void waitReady(const Socket& socket, bool writing, Deadline deadline) {
         fd_set ready, errors;
         FD_ZERO(&ready);
         FD_ZERO(&errors);
-        FD_SET(socket.get(), &ready);
-        FD_SET(socket.get(), &errors);
+        FD_SET(socket, &ready);
+        FD_SET(socket, &errors);
 #if defined(_WIN32)
         const int count = 0; // Ignored by Winsock.
 #else
-        const int count = socket.get() + 1;
+        const int count = socket + 1;
 #endif
         const int result = select(count, writing ? nullptr : &ready,
                                   writing ? &ready : nullptr, &errors, deadline == Deadline::max() ? nullptr : &timeout);
@@ -186,7 +186,7 @@ inline Socket acceptConnection(const Socket& listener) {
 }
 
 inline void finishConnect(const Socket& socket, Deadline deadline) {
-    waitReady(socket, true, deadline);
+    waitReady(socket.get(), true, deadline);
     int result = 0;
     SocketLength length = sizeof(result);
     if (getsockopt(socket.get(), SOL_SOCKET, SO_ERROR,
@@ -214,12 +214,14 @@ inline Socket connectLoopback(std::uint16_t port, Deadline deadline) {
 
 // A persistent receive buffer preserves bytes following a newline in the same read.
 class Lines {
-    const Socket& socket_;
+    NativeSocket socket_; // Borrowed. The caller retains ownership.
     Deadline deadline_;
     std::string buffered_;
     bool readAhead_;
 public:
     Lines(const Socket& socket, Deadline deadline, bool readAhead = true)
+        : Lines(socket.get(), deadline, readAhead) {}
+    Lines(NativeSocket socket, Deadline deadline, bool readAhead = true)
         : socket_(socket), deadline_(deadline), readAhead_(readAhead) {}
 
     void setDeadline(Deadline deadline) { deadline_ = deadline; }
@@ -244,7 +246,7 @@ public:
             waitReady(socket_, false, deadline_);
             std::array<char, 4096> bytes{};
             const auto capacity = std::min(bytes.size(), maximumLine + 1 - buffered_.size());
-            const auto received = recv(socket_.get(), bytes.data(), readAhead_ ? static_cast<int>(capacity) : 1, 0);
+            const auto received = recv(socket_, bytes.data(), readAhead_ ? static_cast<int>(capacity) : 1, 0);
             if (received == 0) {
                 if (buffered_.empty()) return std::nullopt;
                 throw std::runtime_error("Incomplete line");
@@ -271,7 +273,7 @@ public:
 #else
             constexpr int flags = 0;
 #endif
-            const auto count = ::send(socket_.get(), line.data() + sent,
+            const auto count = ::send(socket_, line.data() + sent,
                                       static_cast<int>(line.size() - sent), flags);
             if (count == 0) throw std::runtime_error("Peer closed the connection");
             if (count < 0) {

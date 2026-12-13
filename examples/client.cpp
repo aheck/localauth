@@ -4,7 +4,7 @@
 int main(int argc, char** argv) {
     try {
         using namespace Example;
-        const auto options = parseOptions(argc, argv, false);
+        const auto options = parseOptions(argc, argv, Program::Client);
 
         if (options.help) {
             std::cout << "Usage: localauth-client --user USER [--trusted-server USER]\n"

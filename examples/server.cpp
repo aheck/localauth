@@ -1,26 +1,8 @@
-#include "options.h" // Includes Winsock before LocalAuth's windows.h.
-#include "LocalAuthProtocol.h"
-#include <iostream>
-
-namespace {
-bool authenticate(LocalAuth::AuthServer& server, Example::Lines& wire) {
-    LocalAuth::ServerSession session(server);
-    wire.send(session.greeting());
-    while (!session.finished()) {
-        wire.send(session.receive(wire.receive()));
-    }
-    if (session.authenticated()) {
-        std::cout << "Authenticated " << session.userName() << std::endl;
-    } else {
-        std::cerr << session.errorString() << '\n';
-    }
-    return session.authenticated();
-}
-} // namespace
+#include "server_auth.h"
 
 int main(int argc, char** argv) {
     try {
-        const auto options = Example::parseOptions(argc, argv, true);
+        const auto options = Example::parseOptions(argc, argv, Example::Program::EchoServer);
         if (options.help) {
             std::cout << "Usage: localauth-server --allow USER [--allow USER ...]\n"
                          "  [--port PORT] [--directory PATH] [--timeout SECONDS] [--once]\n"
@@ -30,20 +12,7 @@ int main(int argc, char** argv) {
         }
 
         LocalAuth::AuthServer server;
-        if (!server.setAllowedUsers(options.allowed)) {
-            throw std::runtime_error("Cannot resolve an allowed account");
-        }
-
-        if (options.directory) {
-            server.setChallengeDirectory(*options.directory);
-        }
-
-        if (!std::filesystem::is_directory(server.challengeDirectory())) {
-            throw std::runtime_error("Challenge directory must already exist");
-        }
-
-        server.setChallengeTimeout(options.timeout);
-        server.setMaximumChallenges(1);
+        Example::configureServer(server, options);
 
         Example::Network network;
         auto listener = Example::listenLoopback(options.port);
@@ -55,7 +24,7 @@ int main(int argc, char** argv) {
             Example::Lines wire(socket, Example::Clock::now() + options.timeout);
             bool authenticated = false;
             try {
-                authenticated = authenticate(server, wire);
+                authenticated = Example::authenticate(server, wire);
                 if (authenticated) {
                     wire.setDeadline(Example::Deadline::max());
                     while (auto line = wire.receiveOrEof()) {

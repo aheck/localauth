@@ -1,2 +1,3 @@
 option('tests', type: 'boolean', value: true, description: 'Build and run LocalAuth tests')
 option('examples', type: 'boolean', value: false, description: 'Build the localhost server and client examples')
+option('http_example', type: 'boolean', value: false, description: 'Build the LocalAuth-protected cpp-httplib server alongside the examples')

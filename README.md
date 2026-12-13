@@ -148,9 +148,9 @@ project. The consuming project must also enable C++20.
 
 ## Server and client examples
 
-The optional C++ examples authenticate over TCP on `127.0.0.1`. The server
+The optional C++ examples authenticate over TCP on `127.0.0.1`. The echo server
 handles one connection at a time, with one authentication attempt per connection.
-The examples require no additional C++ libraries. Integration tests use Python 3.
+The echo examples require no additional C++ libraries. Integration tests use Python 3.
 
 ```sh
 meson setup build -Dexamples=true
@@ -225,15 +225,6 @@ In a second terminal run
 Type a line and press Enter to see it echoed. The wrapper handles the
 LocalAuth greeting and response before netcat receives control of the stream.
 
-For a service on port 8080 that speaks LocalAuth 1.0 followed by HTTP, use
-
-```sh
-./build/examples/localauth-connect --port 8080 -- curl --noproxy '*' http://127.0.0.1:8080/
-```
-
-The example server only echoes lines. The curl command requires an HTTP
-service that understands the LocalAuth handshake.
-
 - Only IPv4 TCP connections to `127.0.0.1` on the selected port (default 4242)
   are wrapped. Use the numeric address since `localhost` may resolve to IPv6.
 - The wrapper defaults to the effective user's account, trusting that same
@@ -247,6 +238,60 @@ service that understands the LocalAuth handshake.
   direct system calls, secure execution and programs that clear the environment
   can bypass the wrapper. Always require authentication on the server.
   The wrapper does not encrypt traffic or prevent relaying.
+
+### LocalAuth-protected HTTP server
+
+[http_server.cpp](examples/http_server.cpp) uses cpp-httplib's
+`set_accept_handler` to authenticate each TCP connection before HTTP parsing.
+After `AUTH OK`, cpp-httplib handles routing, HTTP responses and keep-alive on
+that same connection. No separate HTTP port is exposed.
+
+Enable `http_example` to build the HTTP server alongside the other examples.
+Meson uses an installed cpp-httplib 0.70.0 or newer when available. Otherwise
+it downloads the checksum-pinned 0.70.0 source archive.
+
+```sh
+meson setup build-http -Dhttp_example=true
+meson compile -C build-http
+./build-http/examples/localauth-http-server --allow "$(id -un)"
+```
+
+In another Linux terminal, use the wrapper to authenticate curl.
+
+```sh
+./build-http/examples/localauth-connect --port 8080 -- \
+    curl --noproxy '*' -fsS http://127.0.0.1:8080/
+```
+
+`GET /` returns HTTP 200 with `Content-Type: application/json` and this body.
+
+```json
+{"message":"Hello from LocalAuth","authenticated":true}
+```
+
+Plain curl cannot complete the handshake. A rejected connection closes before
+HTTP begins, so there is no HTTP 401 response. The server binds to `127.0.0.1`
+and defaults to port 8080. Use `--port` and `--directory` on both programs
+to override these settings. Repeat `--allow` for additional accounts.
+
+For a manual HTTP request, use `nc -C 127.0.0.1 8080` with OpenBSD netcat.
+Its `-C` option sends the CRLF line endings required by the HTTP parser.
+Complete the LocalAuth exchange as shown below. Wait for `AUTH OK`, then
+type these lines and press Enter again after the last header to send a blank line.
+
+```http
+GET / HTTP/1.1
+Host: 127.0.0.1:8080
+Connection: close
+
+```
+
+The HTTP server defaults to `--timeout 300`. The handshake deadline starts
+when you connect. Once authenticated, the same setting controls the idle
+wait for a request and the read timeout while receiving it. The accept hook
+runs synchronously, so a slow handshake delays new connections. For automated
+clients, use a shorter timeout such as `--timeout 10`. Authentication applies
+to the whole connection, so avoid sharing it across users.
 
 ### Manual login with netcat
 

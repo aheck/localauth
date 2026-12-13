@@ -25,7 +25,7 @@ int main(int argc, char** argv) {
                          "Authenticates TCP connections to 127.0.0.1 (default port 4242).\n";
             return 0;
         }
-        const auto options = Example::parseOptions(command, argv, false, true);
+        const auto options = Example::parseOptions(command, argv, Example::Program::Wrapper);
         if (command < argc && std::string_view(argv[command]) == "--") ++command;
         if (command == argc) throw std::runtime_error("Specify a program to run");
 

@@ -28,6 +28,6 @@ if get_option('tests')
   test('cross-account', tests, args: ['cross-account'])
 endif
 
-if get_option('examples')
+if get_option('examples') or get_option('http_example')
   subdir('examples')
 endif
