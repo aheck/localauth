@@ -59,7 +59,7 @@ struct Options {
     bool help = false;
 };
 
-inline Options parseOptions(int argc, char** argv, bool server) {
+inline Options parseOptions(int argc, char** argv, bool server, bool defaultUser = false) {
     const auto args = arguments(argc, argv);
     Options options;
     if (server) options.timeout = std::chrono::seconds(300);
@@ -82,7 +82,7 @@ inline Options parseOptions(int argc, char** argv, bool server) {
         else if (option == "--user") options.user = value;
         else if (option == "--trusted-server") options.trustedServer = value;
     }
-    if (!options.help && (server ? options.allowed.empty() : options.user.empty()))
+    if (!options.help && (server ? options.allowed.empty() : (!defaultUser && options.user.empty())))
         throw std::runtime_error(server ? "Specify at least one --allow USER" : "Specify --user USER");
     return options;
 }

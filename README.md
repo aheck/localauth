@@ -141,6 +141,43 @@ directory on POSIX); the same-account demo directory may need traversal
 permissions adjusted by its owner. The client otherwise trusts its own OS
 identity. Never obtain `--trusted-server` or `--directory` from the connection.
 
+### Run an unmodified client on Linux
+
+With examples enabled, Meson builds `localauth-connect` and
+`liblocalauth-connect.so`. Keep them together in a trusted directory whose
+path contains no spaces or colons. Start the echo server from the demo above.
+In a second terminal run
+
+```sh
+./build/examples/localauth-connect --directory ./demo-challenges -- nc 127.0.0.1 4242
+```
+
+Type a line and press Enter to see it echoed. The wrapper handles the
+LocalAuth greeting and response before netcat receives control of the stream.
+
+For a service on port 8080 that speaks LocalAuth 1.0 followed by HTTP, use
+
+```sh
+./build/examples/localauth-connect --port 8080 -- curl --noproxy '*' http://127.0.0.1:8080/
+```
+
+The example server only echoes lines. The curl command requires an HTTP
+service that understands the LocalAuth handshake.
+
+- Only IPv4 TCP connections to `127.0.0.1` on the selected port (default 4242)
+  are wrapped. Use the numeric address since `localhost` may resolve to IPv6.
+- The wrapper defaults to the effective user's account, trusting that same
+  account as server, with directory `/tmp` and a 10-second timeout. Set
+  `--user`, `--trusted-server`, `--directory` or `--timeout` before `--` as needed.
+- The launcher uses `LD_PRELOAD` to intercept libc `connect()` in the program
+  and descendants that inherit its environment. There is no proxy listener.
+  Each matching call waits synchronously for authentication, even on a
+  nonblocking socket. This can stall an event loop until the timeout.
+- Use only with trusted, dynamically linked programs. Static binaries,
+  direct system calls, secure execution and programs that clear the environment
+  can bypass the wrapper. Always require authentication on the server.
+  The wrapper does not encrypt traffic or prevent relaying.
+
 ### Manual login with netcat
 
 Start the server from the repository root and leave netcat connected while reading the file.

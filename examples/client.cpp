@@ -1,5 +1,4 @@
-#include "options.h" // Includes Winsock before LocalAuth's windows.h.
-#include "LocalAuth.h"
+#include "authenticate.h"
 #include <iostream>
 
 int main(int argc, char** argv) {
@@ -15,45 +14,12 @@ int main(int argc, char** argv) {
             return 0;
         }
 
-        validateField(options.user);
-
-        LocalAuth::AuthClient client;
-        if (options.directory) {
-            client.setChallengeDirectory(*options.directory);
-        }
-
-        if (!std::filesystem::is_directory(client.challengeDirectory())) {
-            throw std::runtime_error("Challenge directory must already exist");
-        }
-
-        // Trust comes only from local configuration, never from the connection.
-        if (!options.trustedServer.empty() && !client.setTrustedServer(options.trustedServer)) {
-            throw std::runtime_error("Cannot resolve the trusted server account");
-        }
-
         Network network;
         const auto deadline = Clock::now() + options.timeout;
         auto socket = connectLoopback(options.port, deadline);
 
         Lines wire(socket, deadline);
-        if (readCommand(wire) != greeting) {
-            throw std::runtime_error("Unsupported LocalAuth greeting");
-        }
-        wire.send("AUTH " + options.user);
-        auto challenge = readCommand(wire);
-        if (challenge == "ERR") throw std::runtime_error("Authentication denied");
-        const auto path = pathFromUtf8(argument(std::move(challenge), "CHALLENGE "));
-        const auto response = client.createResponse(path);
-
-        if (!response) {
-            throw std::runtime_error(response.errorString());
-        }
-
-        wire.send("RESPONSE " + response.token());
-        if (readCommand(wire) != "OK") {
-            std::cerr << "Authentication denied\n";
-            return 1;
-        }
+        authenticate(wire, options);
 
         std::cout << "Authentication succeeded" << std::endl;
         std::cerr << "Enter text to echo. End input to disconnect.\n";

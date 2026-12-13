@@ -103,7 +103,7 @@ public:
 };
 
 inline void checkDeadline(Deadline deadline) {
-    if (Clock::now() >= deadline) throw std::runtime_error("Operation timed out");
+    if (Clock::now() >= deadline) throw std::system_error(std::make_error_code(std::errc::timed_out));
 }
 
 // Every wait uses the original deadline, including retries and partial transfers.
@@ -114,7 +114,7 @@ inline void waitReady(const Socket& socket, bool writing, Deadline deadline) {
     for (;;) {
         checkDeadline(deadline);
         const auto left = std::chrono::duration_cast<std::chrono::microseconds>(deadline - Clock::now());
-        if (left.count() <= 0) throw std::runtime_error("Operation timed out");
+        if (left.count() <= 0) throw std::system_error(std::make_error_code(std::errc::timed_out));
         timeval timeout{};
         timeout.tv_sec = static_cast<long>(left.count() / 1000000);
         timeout.tv_usec = static_cast<long>(left.count() % 1000000);
@@ -131,7 +131,7 @@ inline void waitReady(const Socket& socket, bool writing, Deadline deadline) {
         const int result = select(count, writing ? nullptr : &ready,
                                   writing ? &ready : nullptr, &errors, deadline == Deadline::max() ? nullptr : &timeout);
         if (result > 0) return;
-        if (result == 0) throw std::runtime_error("Operation timed out");
+        if (result == 0) throw std::system_error(std::make_error_code(std::errc::timed_out));
         const int error = socketError();
         if (!interrupted(error)) socketFailure("select", error);
     }
@@ -185,6 +185,16 @@ inline Socket acceptConnection(const Socket& listener) {
     }
 }
 
+inline void finishConnect(const Socket& socket, Deadline deadline) {
+    waitReady(socket, true, deadline);
+    int result = 0;
+    SocketLength length = sizeof(result);
+    if (getsockopt(socket.get(), SOL_SOCKET, SO_ERROR,
+                   reinterpret_cast<char*>(&result), &length) != 0)
+        socketFailure("getsockopt");
+    if (result != 0) socketFailure("connect 127.0.0.1", result);
+}
+
 inline Socket connectLoopback(std::uint16_t port, Deadline deadline) {
     Socket socket(::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
     socket.nonblocking();
@@ -197,13 +207,7 @@ inline Socket connectLoopback(std::uint16_t port, Deadline deadline) {
         const bool pending = error == EINPROGRESS || interrupted(error);
 #endif
         if (!pending) socketFailure("connect 127.0.0.1", error);
-        waitReady(socket, true, deadline);
-        int result = 0;
-        SocketLength length = sizeof(result);
-        if (getsockopt(socket.get(), SOL_SOCKET, SO_ERROR,
-                       reinterpret_cast<char*>(&result), &length) != 0)
-            socketFailure("getsockopt");
-        if (result != 0) socketFailure("connect 127.0.0.1", result);
+        finishConnect(socket, deadline);
     }
     return socket;
 }
@@ -213,8 +217,10 @@ class Lines {
     const Socket& socket_;
     Deadline deadline_;
     std::string buffered_;
+    bool readAhead_;
 public:
-    Lines(const Socket& socket, Deadline deadline) : socket_(socket), deadline_(deadline) {}
+    Lines(const Socket& socket, Deadline deadline, bool readAhead = true)
+        : socket_(socket), deadline_(deadline), readAhead_(readAhead) {}
 
     void setDeadline(Deadline deadline) { deadline_ = deadline; }
 
@@ -225,9 +231,10 @@ public:
     }
 
     std::optional<std::string> receiveOrEof() {
+        std::size_t scanned = 0;
         for (;;) {
             checkDeadline(deadline_);
-            const auto end = buffered_.find('\n');
+            const auto end = buffered_.find('\n', scanned);
             if (end != std::string::npos) {
                 auto line = buffered_.substr(0, end);
                 buffered_.erase(0, end + 1);
@@ -237,7 +244,7 @@ public:
             waitReady(socket_, false, deadline_);
             std::array<char, 4096> bytes{};
             const auto capacity = std::min(bytes.size(), maximumLine + 1 - buffered_.size());
-            const auto received = recv(socket_.get(), bytes.data(), static_cast<int>(capacity), 0);
+            const auto received = recv(socket_.get(), bytes.data(), readAhead_ ? static_cast<int>(capacity) : 1, 0);
             if (received == 0) {
                 if (buffered_.empty()) return std::nullopt;
                 throw std::runtime_error("Incomplete line");
@@ -247,6 +254,7 @@ public:
                 if (interrupted(error) || wouldBlock(error)) continue;
                 socketFailure("recv", error);
             }
+            scanned = buffered_.size();
             buffered_.append(bytes.data(), static_cast<std::size_t>(received));
         }
     }
